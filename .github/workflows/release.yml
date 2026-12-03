@@ -1,7 +1,7 @@
 name: Release
 
 # Builds the real Windows x64 release of ASAP (asap.exe with the D3D12 Agility runtime), runs the
-# smoke checks of the executable and the launcher, packages ASAP-v<version>-Windows-x64-AMD.zip with its SHA-256, and,
+# smoke checks of the executable and the launcher, packages ASAP-v<version>-AMD-Windows-x64.zip with its SHA-256, and,
 # for a v* tag, publishes it as a GitHub pre-release. Run by hand (Actions > Release > Run workflow)
 # to get the package as a build artifact without publishing anything.
 
@@ -120,15 +120,15 @@ jobs:
       - name: Packaged asap.exe runs
         shell: pwsh
         run: |
-          $dir = 'dist\ASAP-v${{ steps.version.outputs.version }}-Windows-x64-AMD'
+          $dir = 'dist\ASAP-v${{ steps.version.outputs.version }}-AMD-Windows-x64'
           & "$dir\asap.exe" --version
           if ($LASTEXITCODE -ne 0) { throw 'the packaged asap.exe does not start' }
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ASAP-v${{ steps.version.outputs.version }}-Windows-x64-AMD
+          name: ASAP-v${{ steps.version.outputs.version }}-AMD-Windows-x64
           path: |
-            dist/ASAP-v${{ steps.version.outputs.version }}-Windows-x64-AMD.zip
+            dist/ASAP-v${{ steps.version.outputs.version }}-AMD-Windows-x64.zip
             dist/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -141,5 +141,5 @@ jobs:
           body_path: docs/release-notes-v${{ steps.version.outputs.version }}.md
           prerelease: true
           files: |
-            dist/ASAP-v${{ steps.version.outputs.version }}-Windows-x64-AMD.zip
+            dist/ASAP-v${{ steps.version.outputs.version }}-AMD-Windows-x64.zip
             dist/SHA256SUMS.txt

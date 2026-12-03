@@ -1,7 +1,7 @@
 # Builds the release folder and ZIP of ASAP from a finished release build.
 #   powershell -NoProfile -ExecutionPolicy Bypass -File release\package.ps1 [-Version 0.1.0] [-Out dist]
 # Expects target\release\asap.exe and target\release\D3D12\D3D12Core.dll (cargo xtask agility, then
-# cargo build --release -p jaxe). Writes <Out>\ASAP-v<Version>-Windows-x64-AMD.zip and <Out>\SHA256SUMS.txt
+# cargo build --release -p jaxe). Writes <Out>\ASAP-v<Version>-AMD-Windows-x64.zip and <Out>\SHA256SUMS.txt
 # (the ZIP's SHA-256); inside the ZIP, SHA256SUMS.txt lists every file's.
 # Only files from this repository and the build go in: no game files, no firmware, nothing proprietary
 # except Microsoft's redistributable D3D12 Agility runtime.
@@ -12,7 +12,7 @@ Set-Location $Root
 if (-not $Version) {
     $Version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
 }
-$Name = "ASAP-v$Version-Windows-x64-AMD"
+$Name = "ASAP-v$Version-AMD-Windows-x64"
 $Stage = Join-Path $Out $Name
 $Zip = Join-Path $Out "$Name.zip"
 

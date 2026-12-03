@@ -16,13 +16,13 @@ la rama AMD de JAXE (GPL-3.0-or-later).
 
 ## Descarga
 
-- `ASAP-v0.1.0-Windows-x64-AMD.zip`. Contiene:
+- `ASAP-v0.1.0-AMD-Windows-x64.zip`. Contiene:
   - `asap.exe`, `asap-diag.exe` (build instrumentada) y el runtime D3D12 Agility (redistribuible de Microsoft);
   - el launcher (con presets integrados), la configuración de ejemplo;
   - README, CHANGELOG, LICENSE, documentación y `SHA256SUMS.txt` de cada
     archivo.
 - `SHA256SUMS.txt`: el SHA-256 del ZIP. Para verificarlo:
-  `Get-FileHash ASAP-v0.1.0-Windows-x64-AMD.zip -Algorithm SHA256`.
+  `Get-FileHash ASAP-v0.1.0-AMD-Windows-x64.zip -Algorithm SHA256`.
 
 **No incluye** juegos, firmware ni archivos de consola. Tampoco las DLL del
 AMD FidelityFX SDK: copialas en `fidelityfx\` para usar FSR y Frame
