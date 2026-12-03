@@ -13391,7 +13391,10 @@ mod refresh_tests {
         let data = memory(4 * PAGE);
         let copy = Shadow::unbacked(region as u64, data, (4 * PAGE) as u64, true);
         copy.update(region, 4 * PAGE);
-        assert_eq!(copy.take_dirty(), [(0, 4 * PAGE)], "all of it, though zeros are no change");
+        // (Compared joined, as the submission reads them: the compare runs on
+        // several threads (`JAXE_WIDE_BACK`), so the pieces of one change can be
+        // noted out of order and apart; the bytes are what matters.)
+        assert_eq!(crate::shadow::joined(copy.take_dirty()), [(0, 4 * PAGE)], "all of it, though zeros are no change");
         // What the relay does: shader writes into title memory, and into the
         // CPU's side.
         crate::watch::landing(region + PAGE + 640, 64);
@@ -13401,7 +13404,7 @@ mod refresh_tests {
             std::ptr::write_bytes(data.add(PAGE + 640), 7, 64);
         }
         copy.update(region, 4 * PAGE);
-        let again = copy.take_dirty();
+        let again = crate::shadow::joined(copy.take_dirty());
         // SAFETY: as above.
         unsafe {
             ((region + 2 * PAGE + 129) as *mut u8).write_volatile(9);
@@ -13411,7 +13414,7 @@ mod refresh_tests {
             ((region + 2 * PAGE + 132) as *mut u32).write_volatile(0);
         }
         copy.update(region, 4 * PAGE);
-        let written = copy.take_dirty();
+        let written = crate::shadow::joined(copy.take_dirty());
         if std::env::var_os("JAXE_SEND_CHANGED").is_some_and(|v| v != "0") {
             assert_eq!(again, []);
             assert_eq!(written, [(2 * PAGE + 128, 2 * PAGE + 132), (2 * PAGE + 136, 2 * PAGE + 144)]);
