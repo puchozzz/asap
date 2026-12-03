@@ -105,6 +105,7 @@ fn reports_malformed_environment_in_both_translate_modes() {
                 .arg(&input)
                 .current_dir(temp.path())
                 .env_remove("JAXE_CONFIG")
+                .env_remove("ASAP_CONFIG")
                 .env_remove("JAXE_EMIT_DUMP")
                 .env("JAXE_CACHE_DIR", temp.path().join("cache"))
                 .env("JAXE_DATA_DIR", temp.path().join("data"))

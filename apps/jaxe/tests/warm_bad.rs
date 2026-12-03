@@ -9,6 +9,7 @@ fn run_warm(root: &Path, cache: &Path, extra_env: &[(&str, &str)], args: &[&str]
     command
         .current_dir(root)
         .env_remove("JAXE_CONFIG")
+        .env_remove("ASAP_CONFIG")
         .env_remove("JAXE_WARM_BAD")
         .env_remove("JAXE_WAVE_WIDE")
         .env("JAXE_CACHE_DIR", cache)

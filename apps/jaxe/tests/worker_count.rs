@@ -19,6 +19,7 @@ fn worker_count_is_validated_before_dispatch() {
             command
                 .args(*args)
                 .env("JAXE_CONFIG", &missing_config)
+                .env_remove("ASAP_CONFIG")
                 .env_remove("JAXE_AUDIO_CAPTURE")
                 .env_remove("JAXE_EMIT_DUMP");
             if let Some(jobs) = jobs {
@@ -29,7 +30,7 @@ fn worker_count_is_validated_before_dispatch() {
             let (code, message) = if jobs == Some("0") {
                 (2, "invalid value '0' for '--jobs")
             } else {
-                (1, "JAXE_CONFIG points at")
+                (1, "ASAP_CONFIG (JAXE_CONFIG) points at")
             };
             assert_eq!(
                 output.status.code(),

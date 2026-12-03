@@ -8,6 +8,7 @@ fn warm(root: &Path, cache: &Path, args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_asap"))
         .current_dir(root)
         .env_remove("JAXE_CONFIG")
+        .env_remove("ASAP_CONFIG")
         .env_remove("JAXE_WARM_BAD")
         .env_remove("JAXE_WAVE_WIDE")
         .env("JAXE_CACHE_DIR", cache)

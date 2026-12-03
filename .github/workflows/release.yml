@@ -65,7 +65,7 @@ jobs:
       # Unit and integration tests, including the loader's homebrew probe title
       # (tests/fixtures/hle-probe, our own stand-in built by the tests).
       - name: Tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
 
       - name: Smoke checks of asap.exe
         shell: pwsh
