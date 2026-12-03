@@ -739,6 +739,8 @@ struct Snapshot {
     screen: (u32, u32),
     cpu_name: String,
     cpu_pct: Option<f32>,
+    /// The busiest logical processor (one saturated thread shows here).
+    cpu_peak_pct: Option<f32>,
     gpu_name: String,
     gpu_busy_pct: Option<u32>,
     proc_ram: Option<u64>,
@@ -932,8 +934,12 @@ fn paint_detailed(s: &Snapshot, t: &mut Text, k: f32) -> Canvas {
     // System.
     t.draw(&mut c, l, y, 11.0 * k, 600, CELESTE_SOFT, "SYSTEM");
     y += 16.0 * k;
-    let cpu = format!("CPU  {}", trunc(&short_name(&s.cpu_name), 26));
-    row(&mut c, t, k, l, r, y, &cpu, &pct_text(s.cpu_pct), WHITE);
+    let cpu = format!("CPU  {}", trunc(&short_name(&s.cpu_name), 18));
+    let cpu_value = match (s.cpu_pct, s.cpu_peak_pct) {
+        (Some(all), Some(peak)) => format!("{all:.0}%  \u{00b7}  core max {peak:.0}%"),
+        (all, _) => pct_text(all),
+    };
+    row(&mut c, t, k, l, r, y, &cpu, &cpu_value, WHITE);
     y += 15.0 * k;
     let gpu = format!("GPU  {}", trunc(&short_name(&s.gpu_name), 22));
     row(&mut c, t, k, l, r, y, &gpu, &pct_text(s.gpu_busy_pct.map(|v| v as f32)), WHITE);
@@ -1271,6 +1277,8 @@ pub(super) struct Panel {
     compile_zero_since: Option<Instant>,
     compile_changed: bool,
     refused_seen: u64,
+    /// When the telemetry log's first record was taken.
+    telemetry_start: Option<Instant>,
 }
 
 impl Panel {
@@ -1295,6 +1303,7 @@ impl Panel {
             compile_zero_since: None,
             compile_changed: false,
             refused_seen: super::BUDGET_REFUSED_TOTAL.load(Ordering::Relaxed),
+            telemetry_start: None,
         }
     }
 
@@ -1310,7 +1319,9 @@ impl Panel {
         }
         let now = Instant::now();
         self.track_compiles(now);
-        if mode() == Mode::Hidden {
+        // Hidden: no sampling at all, unless the telemetry log wants the numbers.
+        let telemetry = crate::telemetry::enabled();
+        if mode() == Mode::Hidden && !telemetry {
             self.frames = 0;
             return;
         }
@@ -1344,6 +1355,40 @@ impl Panel {
         let (gpu_name, dedicated) = gpu_info(host);
         let upscaler = crate::external::upscaler_status();
         let private = process_private_bytes();
+        let cpu_peak = self.cpu.cores_pct.iter().copied().fold(None, |m: Option<f32>, v| Some(m.map_or(v, |m| m.max(v))));
+        if telemetry {
+            let started = *self.telemetry_start.get_or_insert(now);
+            crate::telemetry::write(&crate::telemetry::Record {
+                t_s: (now - started).as_secs_f64(),
+                native_fps: stats.native_fps,
+                generated_fps: stats.generated_fps,
+                output_fps: stats.output_fps,
+                avg_ms: stats.avg_ms,
+                max_ms: stats.max_ms,
+                low1_fps: stats.low1_fps,
+                low01_fps: stats.low01_fps,
+                cpu_pct: (!self.cpu.cores_pct.is_empty()).then_some(self.cpu.total_pct),
+                cpu_peak_core_pct: cpu_peak,
+                gpu_busy_pct,
+                gpu_idle_us: measured.then_some(c[1]),
+                copy_back_us: measured.then_some(c[5]),
+                process_commit_bytes: (private > 0).then_some(private),
+                ram_used_bytes: (sys_total > 0).then_some(sys_used),
+                ram_total_bytes: (sys_total > 0).then_some(sys_total),
+                vram_used_bytes: local.map(|s| s.CurrentUsage),
+                vram_budget_bytes: local.map(|s| s.Budget),
+                vram_split_bytes: local.map(|_| vram_split()),
+                draws_per_frame: measured.then_some(c[10]),
+                dropped_draws_per_frame: measured.then_some(c[8]),
+                cut_indirect_per_frame: measured.then_some(refused),
+                pipelines_compiling: crate::pipeline::making(),
+                upscaler: upscaler.0,
+                render_size: upscaler.1,
+                output_size: upscaler.2,
+                frame_generation: crate::framegen::loaded_version(),
+                frame_generation_active: crate::framegen::active(),
+            });
+        }
         self.snap = Some(Snapshot {
             stats,
             history_ms: crate::perfmon::recent_ms(400),
@@ -1355,6 +1400,7 @@ impl Panel {
             screen: self.screen,
             cpu_name: cpu_name().to_owned(),
             cpu_pct: (!self.cpu.cores_pct.is_empty()).then_some(self.cpu.total_pct),
+            cpu_peak_pct: cpu_peak,
             gpu_name,
             gpu_busy_pct,
             proc_ram: (private > 0).then_some(private),
@@ -1593,6 +1639,7 @@ mod tests {
             screen: (3840, 2160),
             cpu_name: "AMD Ryzen 9 7900X 12-Core Processor".into(),
             cpu_pct: Some(34.0),
+            cpu_peak_pct: Some(97.0),
             gpu_name: "AMD Radeon RX 6800 XT".into(),
             gpu_busy_pct: Some(91),
             proc_ram: Some(9 << 30),

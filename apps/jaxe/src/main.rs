@@ -180,6 +180,10 @@ enum Command {
     Replay(replay::Replay),
     /// Show the resolved configuration and check it.
     Config,
+    /// What this PC's D3D12 device offers (adapter, architecture, driver,
+    /// feature level, shader model, wave lanes, tiers), as one JSON object.
+    /// The launcher's hardware detection reads it.
+    Hardware,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -284,7 +288,20 @@ fn main() -> Result<()> {
         #[cfg(all(windows, feature = "diagnostics"))]
         Command::Replay(options) => replay::run(options),
         Command::Config => show_config(),
+        Command::Hardware => show_hardware(),
     }
+}
+
+#[cfg(windows)]
+fn show_hardware() -> Result<()> {
+    let report = jaxe_hle::hardware::report().map_err(anyhow::Error::msg)?;
+    println!("{report}");
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn show_hardware() -> Result<()> {
+    anyhow::bail!("asap hardware: Windows only (D3D12)")
 }
 
 fn show_config() -> Result<()> {
