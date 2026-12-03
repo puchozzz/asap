@@ -1,71 +1,117 @@
-//! Diagnostics: the run's numbers on the picture (`JAXE_PANEL=1`; off by
-//! default; F3 shows and hides it while our window has the focus): a sleek
-//! dark HUD in the upper left corner with large coloured FPS, live frame-time
-//! graph, GPU/VRAM/RAM stats and per-core CPU bars, so that a screenshot
-//! carries them. Made again twice a second from the counters of the frame-rate
-//! line, memory and textures; a frame itself only copies the box out of a
-//! buffer in the card's memory onto the swap chain's buffer.
+//! ASAP Performance Monitor: the run's numbers on the picture, drawn by us
+//! over the presented frame (off by default; F3 cycles compact → detailed →
+//! hidden while one of our windows has the focus; `JAXE_PANEL=1` /
+//! `ASAP_PANEL=1` shows it from the start, `ASAP_PANEL_MODE=detailed` picks
+//! the larger one, `ASAP_PANEL_POS` the corner).
+//!
+//! Cost: the picture is painted on the CPU at most once a second (text
+//! with the system's Segoe UI through GDI, antialiased), uploaded into a
+//! small texture, and each frame one triangle, cut to the box by the
+//! scissor, blends it over the back buffer: a black, semi-transparent card
+//! with rounded corners. Where that pipeline cannot be made, the box is
+//! copied opaque as before.
+//!
+//! Every value is measured; a value that could not be measured reads
+//! `N/A`. Frame rates come from `crate::perfmon`: native (rendered) frames,
+//! generated (frame generation) frames and their sum, the output, apart.
+//! "GPU busy" is the share of time the card had our work queued (the
+//! card clock of the frame line), not the driver's utilization counter.
 
-use std::collections::VecDeque;
+// Painting helpers take the box and its style as plain arguments.
+#![allow(clippy::too_many_arguments)]
+use std::collections::HashMap;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
+use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
+use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::core::{PCSTR, s};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F3};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 use super::{Host, HostList, transition};
 
-/// How often the overlay redraws its buffer.
-const EVERY: Duration = Duration::from_millis(1000);
+/// How often the overlay repaints its picture.
+const EVERY: Duration = Duration::from_millis(500);
 
-/// Base 5x7 glyph bitmap size.
+/// Base 5x7 glyph bitmap size (the fallback font).
 const GLYPH: (u32, u32) = (5, 7);
 
-/// Logical canvas dimensions (1x at <=1600p, 2x at 4K).
-const BASE_W: u32 = 570;
-const BASE_H: u32 = 120;
-
-/// Logical dimensions of the automatic shader-compilation banner.
-const BANNER_W: u32 = 480;
-const BANNER_H: u32 = 56;
-
-/// How many recent frames the live frame-time graph keeps.
-const HISTORY: usize = 172;
-
-/// The texts are put into one of these in turn: the card reads the others,
-/// at most a second old.
+/// Uploads written in turn: the card reads the others, a second or more old.
 const UPLOADS: usize = 4;
 
-// Palette (sRGB 0..255).
-const BG: [u8; 3] = [14, 14, 16];
-/// Monitoring-overlay text colours: names, values, FPS label.
-const CYAN: [u8; 3] = [120, 220, 230];
-const ORANGE_T: [u8; 3] = [245, 140, 50];
-const PINK: [u8; 3] = [240, 90, 160];
-const BAR_BG: [u8; 3] = [38, 38, 42];
-const WHITE: [u8; 3] = [236, 236, 238];
-const MUTED: [u8; 3] = [150, 150, 156];
-/// AMD red marks the good state (was green); slower frames darker red, spikes gray.
-const YELLOW: [u8; 3] = [196, 62, 66];
-const ORANGE: [u8; 3] = [140, 46, 50];
+/// The version shown.
+const VERSION: &str = concat!("ASAP ", env!("CARGO_PKG_VERSION"), " AMD Experimental");
 
-fn asked() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| crate::switch::on("JAXE_PANEL"))
+// Palette (sRGB 0..255). Celeste: the light blue of Argentina's flag.
+const CARD: [u8; 3] = [8, 10, 14];
+const CARD_ALPHA: u8 = 196;
+const CELESTE: [u8; 3] = [116, 172, 223];
+const CELESTE_SOFT: [u8; 3] = [72, 112, 150];
+const SUN: [u8; 3] = [246, 180, 14];
+const WHITE: [u8; 3] = [238, 241, 245];
+const MUTED: [u8; 3] = [140, 150, 164];
+const FAINT: [u8; 3] = [52, 60, 72];
+const WARN: [u8; 3] = [240, 120, 90];
+
+/// What the overlay shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum Mode {
+    Hidden = 0,
+    Compact = 1,
+    Detailed = 2,
 }
 
-/// Whether it is shown now.
-fn shown() -> &'static AtomicBool {
-    static SHOWN: OnceLock<AtomicBool> = OnceLock::new();
-    SHOWN.get_or_init(|| AtomicBool::new(asked()))
+impl Mode {
+    fn from_u8(v: u8) -> Mode {
+        match v {
+            1 => Mode::Compact,
+            2 => Mode::Detailed,
+            _ => Mode::Hidden,
+        }
+    }
+
+    /// F3: compact → detailed → hidden → compact.
+    fn next(self) -> Mode {
+        match self {
+            Mode::Hidden => Mode::Compact,
+            Mode::Compact => Mode::Detailed,
+            Mode::Detailed => Mode::Hidden,
+        }
+    }
+}
+
+fn initial_mode(panel: Option<&str>, mode: Option<&str>) -> Mode {
+    let on = panel.is_some_and(|v| v != "0");
+    if !on {
+        return Mode::Hidden;
+    }
+    match mode.map(|m| m.trim().to_ascii_lowercase()) {
+        Some(m) if m == "detailed" || m == "detallado" || m == "full" => Mode::Detailed,
+        _ => Mode::Compact,
+    }
+}
+
+fn mode_cell() -> &'static AtomicU8 {
+    static MODE: OnceLock<AtomicU8> = OnceLock::new();
+    MODE.get_or_init(|| {
+        let panel = std::env::var("JAXE_PANEL").ok();
+        let mode = std::env::var("JAXE_PANEL_MODE").ok();
+        AtomicU8::new(initial_mode(panel.as_deref(), mode.as_deref()) as u8)
+    })
+}
+
+fn mode() -> Mode {
+    Mode::from_u8(mode_cell().load(Ordering::Relaxed))
 }
 
 /// F3 was pressed since the last call, with one of our windows in front.
 fn pressed() -> bool {
-    static DOWN: AtomicBool = AtomicBool::new(false);
+    static DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     // SAFETY: a plain query.
     let down = unsafe { GetAsyncKeyState(i32::from(VK_F3)) } < 0;
     if DOWN.swap(down, Ordering::Relaxed) || !down {
@@ -76,6 +122,282 @@ fn pressed() -> bool {
     unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut process) };
     process == std::process::id()
 }
+
+/// Corner where the box goes (`JAXE_PANEL_POS=top-right|top-left|bottom-right|bottom-left`).
+/// Defaults to `top-right` so the overlay never covers top-left objectives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Corner {
+    TopRight,
+    TopLeft,
+    BottomRight,
+    BottomLeft,
+}
+
+fn parse_corner(v: &str) -> Corner {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "top-left" | "tl" | "left" => Corner::TopLeft,
+        "bottom-right" | "br" => Corner::BottomRight,
+        "bottom-left" | "bl" => Corner::BottomLeft,
+        _ => Corner::TopRight,
+    }
+}
+
+fn corner() -> Corner {
+    static CORNER: OnceLock<Corner> = OnceLock::new();
+    *CORNER.get_or_init(|| parse_corner(&std::env::var("JAXE_PANEL_POS").unwrap_or_default()))
+}
+
+/// Where a box of `box_size` goes on `screen`, `margin` pixels from the edges.
+fn panel_origin(corner: Corner, screen: (u32, u32), box_size: (u32, u32), margin: u32) -> (u32, u32) {
+    let w = box_size.0.min(screen.0);
+    let h = box_size.1.min(screen.1);
+    let right = screen.0.saturating_sub(w).saturating_sub(margin);
+    let bottom = screen.1.saturating_sub(h).saturating_sub(margin);
+    let (left, top) = (margin.min(screen.0 - w), margin.min(screen.1 - h));
+    match corner {
+        Corner::TopLeft => (left, top),
+        Corner::TopRight => (right, top),
+        Corner::BottomLeft => (left, bottom),
+        Corner::BottomRight => (right, bottom),
+    }
+}
+
+/// UI scale for the swap chain's height: 1 at 1080p, 1.33 at 1440p, 2 at 4K.
+fn ui_scale(height: u32) -> f32 {
+    (height as f32 / 1080.0).clamp(0.75, 3.0)
+}
+
+/// Logical box sizes (at 1080p).
+const COMPACT: (u32, u32) = (318, 112);
+const DETAILED: (u32, u32) = (372, 330);
+const BANNER: (u32, u32) = (440, 64);
+
+fn box_size(logical: (u32, u32), scale: f32) -> (u32, u32) {
+    ((logical.0 as f32 * scale).round() as u32, (logical.1 as f32 * scale).round() as u32)
+}
+
+/// An RGBA picture, straight alpha.
+struct Canvas {
+    w: usize,
+    h: usize,
+    px: Vec<[u8; 4]>,
+}
+
+impl Canvas {
+    fn new(w: u32, h: u32) -> Canvas {
+        Canvas { w: w as usize, h: h as usize, px: vec![[0; 4]; (w * h) as usize] }
+    }
+
+    /// Blends `color` at `alpha` (0..=255) times `cover` (0..=1) over pixel `(x, y)`.
+    fn blend(&mut self, x: usize, y: usize, [r, g, b]: [u8; 3], alpha: u8, cover: f32) {
+        if x >= self.w || y >= self.h || cover <= 0.0 {
+            return;
+        }
+        let a = f32::from(alpha) / 255.0 * cover.min(1.0);
+        let d = &mut self.px[y * self.w + x];
+        let da = f32::from(d[3]) / 255.0;
+        let out_a = a + da * (1.0 - a);
+        if out_a <= 0.0 {
+            return;
+        }
+        let mix = |s: u8, dc: u8| ((f32::from(s) * a + f32::from(dc) * da * (1.0 - a)) / out_a).round() as u8;
+        *d = [mix(r, d[0]), mix(g, d[1]), mix(b, d[2]), (out_a * 255.0).round() as u8];
+    }
+
+    /// A filled rectangle with corners of `radius` pixels, antialiased.
+    fn rounded(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, color: [u8; 3], alpha: u8) {
+        let (x0, y0) = (x.floor().max(0.0) as usize, y.floor().max(0.0) as usize);
+        let (x1, y1) = (((x + w).ceil() as usize).min(self.w), ((y + h).ceil() as usize).min(self.h));
+        let r = radius.min(w / 2.0).min(h / 2.0).max(0.0);
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let (cx, cy) = (px as f32 + 0.5, py as f32 + 0.5);
+                // Distance outside the rounded rectangle (signed-distance style).
+                let qx = (x + r - cx).max(cx - (x + w - r)).max(0.0);
+                let qy = (y + r - cy).max(cy - (y + h - r)).max(0.0);
+                let inside_x = cx >= x && cx <= x + w;
+                let inside_y = cy >= y && cy <= y + h;
+                let cover = if qx > 0.0 && qy > 0.0 {
+                    (r + 0.5 - (qx * qx + qy * qy).sqrt()).clamp(0.0, 1.0)
+                } else if inside_x && inside_y {
+                    1.0
+                } else {
+                    0.0
+                };
+                self.blend(px, py, color, alpha, cover);
+            }
+        }
+    }
+
+    fn fill(&mut self, x: u32, y: u32, w: u32, h: u32, color: [u8; 3], alpha: u8) {
+        for py in y as usize..((y + h) as usize).min(self.h) {
+            for px in x as usize..((x + w) as usize).min(self.w) {
+                self.blend(px, py, color, alpha, 1.0);
+            }
+        }
+    }
+
+    /// The fallback text: the 5x7 dot font at an integer size.
+    fn dots(&mut self, mut x: u32, y: u32, px: u32, color: [u8; 3], text: &str) -> u32 {
+        for ch in text.bytes() {
+            let bits = glyph(ch.to_ascii_uppercase());
+            for (row, &mask) in bits.iter().enumerate() {
+                for col in 0..GLYPH.0 {
+                    if (mask >> (GLYPH.0 - 1 - col)) & 1 != 0 {
+                        self.fill(x + col * px, y + row as u32 * px, px, px, color, 255);
+                    }
+                }
+            }
+            x += (GLYPH.0 + 1) * px;
+        }
+        x
+    }
+
+    /// RGBA8 rows `pitch` bytes apart.
+    fn pack(&self, pitch: usize) -> Vec<u8> {
+        let mut out = vec![0u8; pitch * self.h];
+        for y in 0..self.h {
+            for x in 0..self.w {
+                out[y * pitch + x * 4..y * pitch + x * 4 + 4].copy_from_slice(&self.px[y * self.w + x]);
+            }
+        }
+        out
+    }
+}
+
+/// Text: Segoe UI through GDI (antialiased, grayscale), or the dot font
+/// where GDI fails.
+struct Text {
+    dc: windows::Win32::Graphics::Gdi::HDC,
+    fonts: HashMap<(u32, u32), windows::Win32::Graphics::Gdi::HFONT>,
+}
+
+impl Text {
+    fn new() -> Option<Text> {
+        use windows::Win32::Graphics::Gdi::CreateCompatibleDC;
+        // SAFETY: a memory DC of our own.
+        let dc = unsafe { CreateCompatibleDC(None) };
+        (!dc.is_invalid()).then(|| Text { dc, fonts: HashMap::new() })
+    }
+
+    fn font(&mut self, px: u32, weight: u32) -> windows::Win32::Graphics::Gdi::HFONT {
+        use windows::Win32::Graphics::Gdi::*;
+        *self.fonts.entry((px, weight)).or_insert_with(|| {
+            // SAFETY: a plain font creation with a static face name.
+            unsafe {
+                CreateFontW(
+                    -(px as i32),
+                    0,
+                    0,
+                    0,
+                    weight as i32,
+                    0,
+                    0,
+                    0,
+                    DEFAULT_CHARSET,
+                    OUT_TT_PRECIS,
+                    CLIP_DEFAULT_PRECIS,
+                    ANTIALIASED_QUALITY,
+                    (VARIABLE_PITCH.0 | FF_SWISS.0) as u32,
+                    windows::core::w!("Segoe UI"),
+                )
+            }
+        })
+    }
+
+    /// Draws `text` with its top left at `(x, y)`, `px` high; the x after it.
+    fn draw(&mut self, c: &mut Canvas, x: f32, y: f32, px: f32, weight: u32, color: [u8; 3], text: &str) -> f32 {
+        use windows::Win32::Foundation::SIZE;
+        use windows::Win32::Graphics::Gdi::*;
+        let px = px.round().max(6.0) as u32;
+        let font = self.font(px, weight);
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        if wide.is_empty() {
+            return x;
+        }
+        // SAFETY: our DC and font; buffers sized as told; the DIB is ours
+        // until it is deleted below.
+        unsafe {
+            let old_font = SelectObject(self.dc, font.into());
+            let mut size = SIZE::default();
+            let _ = GetTextExtentPoint32W(self.dc, &wide, &mut size);
+            let (w, h) = (size.cx.max(1) as usize + 2, size.cy.max(1) as usize + 2);
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w as i32,
+                    biHeight: -(h as i32),
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits = std::ptr::null_mut();
+            let Ok(dib) = CreateDIBSection(Some(self.dc), &info, DIB_RGB_COLORS, &mut bits, None, 0) else {
+                SelectObject(self.dc, old_font);
+                return c.dots(x as u32, y as u32, (px / 8).max(1), color, text) as f32;
+            };
+            let old_bitmap = SelectObject(self.dc, dib.into());
+            std::ptr::write_bytes(bits.cast::<u8>(), 0, w * h * 4);
+            SetBkMode(self.dc, TRANSPARENT);
+            SetTextColor(self.dc, windows::Win32::Foundation::COLORREF(0x00FF_FFFF));
+            let _ = TextOutW(self.dc, 1, 1, &wide);
+            let _ = GdiFlush();
+            let pixels = std::slice::from_raw_parts(bits.cast::<u8>(), w * h * 4);
+            let (ox, oy) = (x.round() as isize - 1, y.round() as isize - 1);
+            for row in 0..h {
+                for col in 0..w {
+                    let p = &pixels[(row * w + col) * 4..(row * w + col) * 4 + 3];
+                    let cover = f32::from(p[0].max(p[1]).max(p[2])) / 255.0;
+                    let (cx, cy) = (ox + col as isize, oy + row as isize);
+                    if cover > 0.0 && cx >= 0 && cy >= 0 {
+                        c.blend(cx as usize, cy as usize, color, 255, cover);
+                    }
+                }
+            }
+            SelectObject(self.dc, old_bitmap);
+            SelectObject(self.dc, old_font);
+            let _ = DeleteObject(dib.into());
+            x + size.cx as f32
+        }
+    }
+
+    /// The width `text` takes at `px` / `weight`.
+    fn width(&mut self, px: f32, weight: u32, text: &str) -> f32 {
+        use windows::Win32::Foundation::SIZE;
+        use windows::Win32::Graphics::Gdi::*;
+        let font = self.font(px.round().max(6.0) as u32, weight);
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let mut size = SIZE::default();
+        // SAFETY: our DC and font.
+        unsafe {
+            let old = SelectObject(self.dc, font.into());
+            let _ = GetTextExtentPoint32W(self.dc, &wide, &mut size);
+            SelectObject(self.dc, old);
+        }
+        size.cx as f32
+    }
+}
+
+impl Drop for Text {
+    fn drop(&mut self) {
+        use windows::Win32::Graphics::Gdi::*;
+        // SAFETY: our own GDI objects.
+        unsafe {
+            for (_, f) in self.fonts.drain() {
+                let _ = DeleteObject(f.into());
+            }
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}
+
+// SAFETY: GDI memory DCs and fonts are used by one thread at a time (the
+// presenter's, under its lock).
+unsafe impl Send for Text {}
+
 
 /// Seven rows of five dots, the leftmost the highest bit.
 #[rustfmt::skip]
@@ -126,174 +448,6 @@ const fn glyph(c: u8) -> [u8; 7] {
         b':' => [0, 0b00100, 0b00100, 0, 0b00100, 0b00100, 0],
         b' ' => [0; 7],
         _ => [0b11111, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11111],
-    }
-}
-
-/// Corner where the HUD box is copied (`JAXE_PANEL_POS=top-right|top-left|bottom-right|bottom-left`).
-/// Defaults to `top-right` so the overlay never obscures top-left quest objectives.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Corner {
-    TopRight,
-    TopLeft,
-    BottomRight,
-    BottomLeft,
-}
-
-fn corner() -> Corner {
-    static CORNER: OnceLock<Corner> = OnceLock::new();
-    *CORNER.get_or_init(|| {
-        let v = std::env::var("JAXE_PANEL_POS").unwrap_or_default();
-        match v.trim().to_ascii_lowercase().as_str() {
-            "top-right" | "tr" | "right" => Corner::TopRight,
-            "bottom-right" | "br" => Corner::BottomRight,
-            "bottom-left" | "bl" => Corner::BottomLeft,
-            _ => Corner::TopLeft,
-        }
-    })
-}
-
-fn panel_origin(corner: Corner, screen: (u32, u32), box_size: (u32, u32)) -> (u32, u32) {
-    let w = box_size.0.min(screen.0);
-    let h = box_size.1.min(screen.1);
-    match corner {
-        Corner::TopLeft => (0, 0),
-        Corner::TopRight => (screen.0.saturating_sub(w), 0),
-        Corner::BottomLeft => (0, screen.1.saturating_sub(h)),
-        Corner::BottomRight => (screen.0.saturating_sub(w), screen.1.saturating_sub(h)),
-    }
-}
-
-/// The box's size in pixels.
-const fn size(scale: u32) -> (u32, u32) {
-    (BASE_W * scale, BASE_H * scale)
-}
-
-/// Integer scale for the swap-chain height: 1x up to 1440p, 2x at 4K.
-fn scale(height: u32) -> u32 {
-    if height >= 1800 { 2 } else { 1 }
-}
-
-/// Bytes per pixel for a supported swap-chain format.
-fn bpp(format: DXGI_FORMAT) -> Option<usize> {
-    match format {
-        DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_R10G10B10A2_UNORM => Some(4),
-        DXGI_FORMAT_R16G16B16A16_FLOAT => Some(8),
-        _ => None,
-    }
-}
-
-/// IEEE 754 binary16 encoding for a non-negative float in `[0, 1]`.
-fn f32_to_f16(v: f32) -> u16 {
-    let bits = v.to_bits();
-    let exp = ((bits >> 23) & 0xff) as i32 - 127;
-    let mant = bits & 0x7f_ffff;
-    if exp < -14 {
-        return 0;
-    }
-    let h_exp = ((exp + 15).clamp(0, 31) as u16) << 10;
-    let h_mant = (mant >> 13) as u16;
-    h_exp | h_mant
-}
-
-/// Encodes an RGB colour into `dst` (length == `bpp(format)`).
-fn encode(format: DXGI_FORMAT, [r, g, b]: [u8; 3], dst: &mut [u8]) {
-    match format {
-        DXGI_FORMAT_R8G8B8A8_UNORM => dst[..4].copy_from_slice(&[r, g, b, 0xFF]),
-        DXGI_FORMAT_B8G8R8A8_UNORM => dst[..4].copy_from_slice(&[b, g, r, 0xFF]),
-        DXGI_FORMAT_R10G10B10A2_UNORM => {
-            let r10 = (u32::from(r) * 1023 / 255) & 0x3FF;
-            let g10 = (u32::from(g) * 1023 / 255) & 0x3FF;
-            let b10 = (u32::from(b) * 1023 / 255) & 0x3FF;
-            let word = r10 | (g10 << 10) | (b10 << 20) | (0x3 << 30);
-            dst[..4].copy_from_slice(&word.to_le_bytes());
-        }
-        DXGI_FORMAT_R16G16B16A16_FLOAT => {
-            let to_h = |c: u8| {
-                let s = f32::from(c) / 255.0;
-                // Linearize roughly for HDR/scRGB swap chains.
-                f32_to_f16(s * s)
-            };
-            dst[0..2].copy_from_slice(&to_h(r).to_le_bytes());
-            dst[2..4].copy_from_slice(&to_h(g).to_le_bytes());
-            dst[4..6].copy_from_slice(&to_h(b).to_le_bytes());
-            dst[6..8].copy_from_slice(&0x3C00u16.to_le_bytes());
-        }
-        _ => {}
-    }
-}
-
-/// Simple RGB software canvas in logical coordinates (`BASE_W x BASE_H`).
-struct Canvas {
-    w: usize,
-    h: usize,
-    rgb: Vec<[u8; 3]>,
-}
-
-impl Canvas {
-    fn new(w: u32, h: u32, fill: [u8; 3]) -> Canvas {
-        Canvas { w: w as usize, h: h as usize, rgb: vec![fill; (w * h) as usize] }
-    }
-
-    fn rect(&mut self, x: u32, y: u32, w: u32, h: u32, color: [u8; 3]) {
-        let x1 = (x + w).min(self.w as u32) as usize;
-        let y1 = (y + h).min(self.h as u32) as usize;
-        for yy in (y as usize).min(y1)..y1 {
-            self.rgb[yy * self.w + (x as usize).min(x1)..yy * self.w + x1].fill(color);
-        }
-    }
-
-    fn border(&mut self, x: u32, y: u32, w: u32, h: u32, color: [u8; 3]) {
-        if w == 0 || h == 0 {
-            return;
-        }
-        self.rect(x, y, w, 1, color);
-        self.rect(x, y + h - 1, w, 1, color);
-        self.rect(x, y, 1, h, color);
-        self.rect(x + w - 1, y, 1, h, color);
-    }
-
-    /// Draws `text` at `(x, y)` with integer glyph pixel size `px` (`2` => 10x14).
-    /// Returns the ending `x` coordinate.
-    fn text(&mut self, mut x: u32, y: u32, px: u32, color: [u8; 3], text: &str) -> u32 {
-        let step = (GLYPH.0 + 1) * px;
-        for ch in text.bytes() {
-            let bits = glyph(ch.to_ascii_uppercase());
-            for (row, &mask) in bits.iter().enumerate() {
-                if mask == 0 {
-                    continue;
-                }
-                for col in 0..GLYPH.0 {
-                    if (mask >> (GLYPH.0 - 1 - col)) & 1 != 0 {
-                        self.rect(x + col * px, y + row as u32 * px, px, px, color);
-                    }
-                }
-            }
-            x += step;
-        }
-        x
-    }
-
-    /// Packs the logical canvas scaled by `scale` into swap-chain bytes.
-    fn pack(&self, scale: u32, format: DXGI_FORMAT, pitch: usize) -> Vec<u8> {
-        let bytes = bpp(format).unwrap_or(4);
-        let s = scale as usize;
-        let out_h = self.h * s;
-        let mut out = vec![0u8; pitch * out_h];
-        let mut enc = [0u8; 8];
-        for y in 0..self.h {
-            let top = (y * s) * pitch;
-            for x in 0..self.w {
-                encode(format, self.rgb[y * self.w + x], &mut enc[..bytes]);
-                for i in 0..s {
-                    let at = top + (x * s + i) * bytes;
-                    out[at..at + bytes].copy_from_slice(&enc[..bytes]);
-                }
-            }
-            for i in 1..s {
-                out.copy_within(top..top + pitch, top + i * pitch);
-            }
-        }
-        out
     }
 }
 
@@ -553,67 +707,6 @@ impl Counters {
     }
 }
 
-/// Snapshot of data rendered onto the HUD canvas.
-// Not every field is drawn (the snapshot is the overlay's data, the paint picks).
-#[allow(dead_code)]
-struct Snapshot {
-    fps: f64,
-    fg_mode: u8,
-    fg_enabled: bool,
-    fg_out_fps: Option<f64>,
-    /// Frame generation loaded (3, 4 ML), 0 none.
-    fg_loaded: u8,
-    /// The PC upscaler (FSR major version, 0 none) and its last upscale.
-    fsr_version: u8,
-    render_size: [u32; 2],
-    output_size: [u32; 2],
-    frame_ms: f64,
-    gpu_ms: f64,
-    gpu_pct: u32,
-    submit_ms: f64,
-    low1_fps: f64,
-    max_ms: f64,
-    draws: u64,
-    dropped: u64,
-    width: u32,
-    height: u32,
-    gpu_name: String,
-    // Byte counts. A failed query is distinct from a measured zero.
-    vram_local: Option<(u64, u64)>, // process usage, OS budget
-    vram_dedicated: Option<u64>,    // adapter capacity
-    vram_shared: Option<u64>,       // process non-local usage
-    vram_rt_gb: f64,
-    vram_tex_gb: f64,
-    vram_buf_gb: f64,
-    vram_bvh_gb: f64,
-    vram_other: Option<u64>,
-    cpu_name: String,
-    ram_name: String,
-    cpu_pct: f32,
-    cores_pct: Vec<f32>,
-    proc_ram_gb: f64,
-    sys_ram_used_gb: f64,
-    sys_ram_total_gb: f64,
-    sys_commit_gb: f64,
-    history_ms: Vec<f32>,
-}
-
-fn gib(bytes: u64) -> f64 {
-    bytes as f64 / (1u64 << 30) as f64
-}
-
-fn display_gib(bytes: Option<u64>) -> String {
-    bytes.map_or_else(|| "N/A".to_owned(), |n| format!("{:.1}", gib(n)))
-}
-
-
-
-
-
-fn trunc(s: &str, max: usize) -> String {
-    if s.len() <= max { s.to_owned() } else { s[..max].to_owned() }
-}
-
 /// A processor's or card's full model name without the decorations that only
 /// take room: `(R)`, `(TM)`, `CPU @ 2.90GHz`, `8-Core Processor`, `w/ Radeon
 /// Graphics`, extra spaces. `AMD Ryzen 7 9800X3D 8-Core Processor` ->
@@ -630,245 +723,475 @@ fn short_name(name: &str) -> String {
     words.join(" ").to_ascii_uppercase()
 }
 
-/// Frame generation for the overlay: `FG4 ML 60FPS` while it doubles frames,
-/// `FG3 WAITING` when loaded but not running yet, `FG OFF` otherwise.
-fn fg_label(s: &Snapshot) -> (String, [u8; 3]) {
-    match (s.fg_mode, s.fg_loaded, s.fg_out_fps) {
-        (mode @ 1.., _, Some(out)) => (format!("FG{mode}{} {:.0}FPS", if mode >= 4 { " ML" } else { "" }, out.round()), PINK),
-        (_, loaded @ 1.., _) => (format!("FG{loaded} WAITING"), MUTED),
-        _ => ("FG OFF".to_owned(), MUTED),
-    }
-}
 
-/// Resolution and upscaler for the overlay: `1920X1080>3840X2160` and
-/// `FSR4 PERF`, or the output size alone and `NATIVE`.
-fn upscale_labels(s: &Snapshot) -> (String, String) {
-    let (version, render, output) = (s.fsr_version, s.render_size, s.output_size);
-    if version == 0 || render[0] == 0 || output[0] == 0 {
-        return (format!("{}X{}", s.width, s.height), "NATIVE".to_owned());
-    }
-    let ratio = f64::from(output[0]) / f64::from(render[0].max(1));
-    let mode = match ratio {
-        r if r >= 2.9 => "ULTRA PERF",
-        r if r >= 1.95 => "PERF",
-        r if r >= 1.65 => "BALANCED",
-        r if r >= 1.45 => "QUALITY",
-        r if r >= 1.05 => "CUSTOM",
-        _ => "NATIVE AA",
-    };
-    (format!("{}X{}>{}X{}", render[0], render[1], output[0], output[1]), format!("FSR{version} {mode}"))
-}
-
-/// Paints the HUD in the style of a compact monitoring overlay (rows of
-/// value + small unit, an FPS row, a frame-time line), on a dark strip.
-fn paint_hud(s: &Snapshot) -> Canvas {
-    let mut c = Canvas::new(BASE_W, BASE_H, BG);
-    // Big value then its small unit; returns the next x.
-    let val = |c: &mut Canvas, x: u32, y: u32, color: [u8; 3], v: &str, unit: &str| -> u32 {
-        let x = c.text(x, y, 2, color, v);
-        c.text(x + 2, y + 7, 1, color, unit) + 4
-    };
-    let (col1, col2, col3, col4) = (8u32, 296u32, 376u32, 476u32);
-
-    // Row 1: CPU name | CPU load | process RAM | frame (ms).
-    c.text(col1, 4, 2, CYAN, &trunc(&short_name(&s.cpu_name), 23));
-    val(&mut c, col2, 4, ORANGE_T, &format!("{:.0}", s.cpu_pct), "%");
-    val(&mut c, col3, 4, ORANGE_T, &format!("{:.1}", s.proc_ram_gb), "GB");
-    val(&mut c, col4, 4, ORANGE_T, &format!("{:.1}", s.frame_ms), "MS");
-
-    // Row 2: system RAM | used / total.
-    c.text(col1, 22, 2, CYAN, &trunc(&s.ram_name, 23));
-    val(&mut c, col2, 22, ORANGE_T, &format!("{:.0}", (s.sys_ram_used_gb / s.sys_ram_total_gb.max(1.0) * 100.0).round()), "%");
-    val(&mut c, col3, 22, ORANGE_T, &format!("{:.1}", s.sys_ram_used_gb), "GB");
-    val(&mut c, col4, 22, ORANGE_T, &format!("{:.1}", s.sys_commit_gb), "CMT");
-
-    // Row 3: GPU name | GPU load | VRAM | shared.
-    c.text(col1, 40, 2, CYAN, &trunc(&short_name(&s.gpu_name), 23));
-    val(&mut c, col2, 40, ORANGE_T, &format!("{}", s.gpu_pct), "%");
-    val(&mut c, col3, 40, ORANGE_T, &display_gib(s.vram_local.map(|v| v.0)), "GB");
-    val(&mut c, col4, 40, ORANGE_T, &display_gib(s.vram_shared), "SH");
-
-    // Row 4: FPS | 1% low | GPU ms | frame time.
-    c.text(col1, 62, 2, PINK, "FPS");
-    let shown_fps = s.fg_out_fps.unwrap_or(s.fps);
-    val(&mut c, 70, 58, WHITE, &format!("{:.0}", shown_fps.round()), "FPS");
-    val(&mut c, col2 + 4, 58, WHITE, &format!("{:.0}", s.low1_fps.round()), "1%");
-    val(&mut c, col3, 58, WHITE, &format!("{:.1}", s.gpu_ms), "GPU");
-    val(&mut c, col4, 58, WHITE, &format!("{:.1}", s.frame_ms), "MS");
-
-    // Row 5: draws and frame generation | resolution | upscaler.
-    let x = val(&mut c, col1, 80, WHITE, &format!("{}", s.draws), "DRAWS");
-    let (fg_text, fg_color) = fg_label(s);
-    c.text(x + 10, 84, 1, fg_color, &fg_text);
-    let (res_text, up_text) = upscale_labels(s);
-    c.text(col2, 84, 1, CYAN, &res_text);
-    c.text(col4, 84, 1, ORANGE_T, &up_text);
-
-    // Row 6: the frame-time label right against its line (newest on the
-    // right, 33 ms at mid-height).
-    let label_w = 9 * (GLYPH.0 + 1);
-    c.text(col1, 104, 1, PINK, "FRAMETIME");
-    let gx = col1 + label_w + 4;
-    let (gy, gh) = (98u32, 18u32);
-    let gw = BASE_W - 8 - gx;
-    // The whole history stretched over the line's width, from the label on.
-    let n = s.history_ms.len();
-    let mut last: Option<u32> = None;
-    for x in 0..gw {
-        let Some(&ms) = (n > 0).then(|| &s.history_ms[(x as usize * n / gw.max(1) as usize).min(n - 1)]) else { break };
-        let frac = (ms / 66.7).clamp(0.0, 1.0);
-        let y = gy + gh - 1 - (frac * (gh - 1) as f32) as u32;
-        let (top, bottom) = last.map_or((y, y), |l| (l.min(y), l.max(y)));
-        c.rect(gx + x, top, 1, bottom - top + 1, WHITE);
-        last = Some(y);
-    }
-    c
-}
-
-/// Paints the automatic shader-compilation status banner shown while pipelines
-/// are actively being compiled in the background (`crate::pipeline::making() > 0`).
-fn paint_compile_banner(remaining: u64, peak: u64) -> Canvas {
-    let mut c = Canvas::new(BANNER_W, BANNER_H, BG);
-    c.border(0, 0, BANNER_W, BANNER_H, ORANGE);
-    let title = format!("COMPILING SHADERS: {remaining} LEFT");
-    c.text(14, 8, 2, YELLOW, &trunc(&title, 37));
-    c.text(14, 27, 1, MUTED, "PLEASE WAIT - FPS AND LIGHTING SETTLE ONCE DONE");
-    let (bx, by, bw, bh) = (14u32, 40u32, BANNER_W - 28, 8u32);
-    c.rect(bx, by, bw, bh, BAR_BG);
-    let total = peak.max(remaining).max(1);
-    let done = total.saturating_sub(remaining);
-    let fill = ((done as f64 / total as f64) * bw as f64).round() as u32;
-    let fill = fill.clamp(8, bw);
-    c.rect(bx, by, fill, bh, YELLOW);
-    c
-}
-
-/// Top-center origin for the shader-compilation banner, shifting to bottom-center
-/// if the F3 HUD is visible and would intersect it on a narrow screen.
-fn banner_origin(
+/// What one picture of the overlay shows.
+#[derive(Clone, Debug)]
+struct Snapshot {
+    stats: crate::perfmon::Stats,
+    history_ms: Vec<f32>,
+    /// Frame generation: loaded (3 analytical, 4 ML, 0 none) and running.
+    fg_loaded: u8,
+    fg_active: bool,
+    /// The PC upscaler (FSR major version, 0 none) and its last upscale.
+    fsr_version: u8,
+    render_size: [u32; 2],
+    output_size: [u32; 2],
     screen: (u32, u32),
-    banner: (u32, u32),
-    scale: u32,
-    hud_box: Option<(u32, u32, u32, u32)>,
-) -> (u32, u32) {
+    cpu_name: String,
+    cpu_pct: Option<f32>,
+    gpu_name: String,
+    gpu_busy_pct: Option<u32>,
+    proc_ram: Option<u64>,
+    sys_ram: Option<(u64, u64)>,
+    vram: Option<(u64, u64)>,
+    vram_dedicated: Option<u64>,
+    draws: Option<f64>,
+    dropped: Option<f64>,
+    refused: Option<f64>,
+}
+
+fn gib(bytes: u64) -> f64 {
+    bytes as f64 / (1u64 << 30) as f64
+}
+
+const NA: &str = "N/A";
+
+fn fps_text(v: f64) -> String {
+    if v > 0.0 && v.is_finite() { format!("{:.0}", v.round()) } else { NA.to_owned() }
+}
+
+fn ms_text(v: f64) -> String {
+    if v > 0.0 && v.is_finite() { format!("{v:.1} ms") } else { NA.to_owned() }
+}
+
+fn res_text(size: [u32; 2]) -> String {
+    if size[0] > 0 && size[1] > 0 { format!("{}\u{00d7}{}", size[0], size[1]) } else { NA.to_owned() }
+}
+
+/// The FSR quality mode of a render → output ratio (FSR's own presets).
+fn fsr_mode(render: [u32; 2], output: [u32; 2]) -> &'static str {
+    if render[0] == 0 || output[0] == 0 {
+        return "";
+    }
+    let ratio = f64::from(output[0]) / f64::from(render[0]);
+    match ratio {
+        r if r >= 2.9 => "Ultra Performance",
+        r if r >= 1.95 => "Performance",
+        r if r >= 1.65 => "Balanced",
+        r if r >= 1.45 => "Quality",
+        r if r >= 1.05 => "Custom",
+        _ => "Native AA",
+    }
+}
+
+/// `(FSR label, internal resolution, output resolution)`.
+fn render_labels(s: &Snapshot) -> (String, String, String) {
+    let screen = [s.screen.0, s.screen.1];
+    if s.fsr_version == 0 || s.render_size[0] == 0 {
+        // The PC upscaler is not used: the title's own picture is shown.
+        // What it renders at inside is not known here.
+        return ("Off (title's own)".to_owned(), NA.to_owned(), res_text(screen));
+    }
+    let output = if s.output_size[0] > 0 { s.output_size } else { screen };
+    (
+        format!("FSR {} {}", s.fsr_version, fsr_mode(s.render_size, output)),
+        res_text(s.render_size),
+        res_text(output),
+    )
+}
+
+/// Frame generation's state and its colour.
+fn fg_label(s: &Snapshot) -> (String, [u8; 3]) {
+    let name = |v: u8| if v >= 4 { "FG 4 ML" } else { "FG 3" };
+    match (s.fg_loaded, s.fg_active) {
+        (0, _) => ("Off".to_owned(), MUTED),
+        (v, true) => (format!("{} on", name(v)), CELESTE),
+        (v, false) => (format!("{} waiting", name(v)), MUTED),
+    }
+}
+
+fn pct_text(v: Option<f32>) -> String {
+    v.filter(|v| v.is_finite()).map_or_else(|| NA.to_owned(), |v| format!("{:.0}%", v.round()))
+}
+
+fn pair_gb(used: Option<(u64, u64)>) -> String {
+    used.filter(|u| u.1 > 0).map_or_else(|| NA.to_owned(), |(u, t)| format!("{:.1} / {:.1} GB", gib(u), gib(t)))
+}
+
+/// A line of frame times, newest on the right, with 16.7 and 33.3 ms guides.
+fn graph(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, history: &[f32], guides: bool) {
+    c.rounded(x, y, w, h, 3.0, [255, 255, 255], 10);
+    let top = 50.0f32;
+    let to_y = |ms: f32| y + h - 1.0 - (ms / top).clamp(0.0, 1.0) * (h - 2.0);
+    if guides {
+        for ms in [16.7f32, 33.3] {
+            let gy = to_y(ms).round() as u32;
+            c.fill(x as u32, gy, w as u32, 1, FAINT, 255);
+        }
+    }
+    let n = history.len();
+    if n < 2 {
+        return;
+    }
+    let columns = w.floor() as usize;
+    let mut last: Option<f32> = None;
+    for col in 0..columns {
+        let i = (col * n / columns.max(1)).min(n - 1);
+        let ms = history[i];
+        let yv = to_y(ms);
+        let (a, b) = last.map_or((yv, yv), |l| (l.min(yv), l.max(yv)));
+        let color = if ms > 50.0 { WARN } else { CELESTE };
+        for py in a.floor() as usize..=b.ceil() as usize {
+            c.blend(x as usize + col, py, color, 255, 1.0);
+        }
+        last = Some(yv);
+    }
+}
+
+/// Header: the sun, ASAP and the monitor's name.
+fn header(c: &mut Canvas, t: &mut Text, k: f32, w: f32) {
+    let sun = 5.0 * k;
+    c.rounded(12.0 * k, 12.0 * k, sun * 2.0, sun * 2.0, sun, SUN, 255);
+    let x = t.draw(c, 30.0 * k, 7.0 * k, 15.0 * k, 700, CELESTE, "ASAP");
+    t.draw(c, x + 7.0 * k, 9.5 * k, 11.0 * k, 400, MUTED, "Performance Monitor");
+    // A thin celeste rule under the header.
+    c.fill((12.0 * k) as u32, (28.0 * k) as u32, (w - 24.0 * k) as u32, k.max(1.0) as u32, CELESTE_SOFT, 120);
+}
+
+/// Label on the left, value right-aligned at `right`.
+fn row(c: &mut Canvas, t: &mut Text, k: f32, x: f32, right: f32, y: f32, label: &str, value: &str, color: [u8; 3]) {
+    t.draw(c, x, y, 12.0 * k, 400, MUTED, label);
+    let vw = t.width(12.5 * k, 600, value);
+    t.draw(c, right - vw, y, 12.5 * k, 600, color, value);
+}
+
+fn card(logical: (u32, u32), k: f32) -> Canvas {
+    let (w, h) = box_size(logical, k);
+    let mut c = Canvas::new(w, h);
+    c.rounded(0.0, 0.0, w as f32, h as f32, 10.0 * k, CARD, CARD_ALPHA);
+    c
+}
+
+fn paint_compact(s: &Snapshot, t: &mut Text, k: f32) -> Canvas {
+    let mut c = card(COMPACT, k);
+    let w = c.w as f32;
+    header(&mut c, t, k, w);
+    // The output rate, large; native, generated and the 1% low beside it.
+    let x = t.draw(&mut c, 14.0 * k, 32.0 * k, 34.0 * k, 700, WHITE, &fps_text(s.stats.output_fps));
+    t.draw(&mut c, x + 4.0 * k, 52.0 * k, 11.0 * k, 600, MUTED, "FPS");
+    let (cx, right) = (150.0 * k, w - 14.0 * k);
+    row(&mut c, t, k, cx, right, 34.0 * k, "Native", &fps_text(s.stats.native_fps), WHITE);
+    let generated = if s.fg_loaded == 0 { NA.to_owned() } else { fps_text(s.stats.generated_fps).replace(NA, "0") };
+    row(&mut c, t, k, cx, right, 49.0 * k, "Generated", &generated, if s.fg_active { CELESTE } else { MUTED });
+    row(&mut c, t, k, cx, right, 64.0 * k, "1% low", &fps_text(s.stats.low1_fps), WHITE);
+    // Frame time and its line.
+    t.draw(&mut c, 14.0 * k, 84.0 * k, 12.0 * k, 600, WHITE, &ms_text(s.stats.avg_ms));
+    graph(&mut c, 76.0 * k, 84.0 * k, w - 90.0 * k, 18.0 * k, &s.history_ms, false);
+    c
+}
+
+fn paint_detailed(s: &Snapshot, t: &mut Text, k: f32) -> Canvas {
+    let mut c = card(DETAILED, k);
+    let w = c.w as f32;
+    header(&mut c, t, k, w);
+    let (l, r) = (14.0 * k, w - 14.0 * k);
+    let x = t.draw(&mut c, l, 32.0 * k, 34.0 * k, 700, WHITE, &fps_text(s.stats.output_fps));
+    t.draw(&mut c, x + 4.0 * k, 52.0 * k, 11.0 * k, 600, MUTED, "FPS output");
+    let cx = 196.0 * k;
+    row(&mut c, t, k, cx, r, 34.0 * k, "Native", &fps_text(s.stats.native_fps), WHITE);
+    let generated = if s.fg_loaded == 0 { NA.to_owned() } else { fps_text(s.stats.generated_fps).replace(NA, "0") };
+    row(&mut c, t, k, cx, r, 49.0 * k, "Generated", &generated, if s.fg_active { CELESTE } else { MUTED });
+    row(&mut c, t, k, cx, r, 64.0 * k, "1% / 0.1% low", &format!("{} / {}", fps_text(s.stats.low1_fps), fps_text(s.stats.low01_fps)), WHITE);
+
+    // Frame times.
+    let mut y = 84.0 * k;
+    t.draw(&mut c, l, y, 11.0 * k, 600, CELESTE_SOFT, "FRAMETIME");
+    let detail = format!("avg {}  ·  max {}", ms_text(s.stats.avg_ms), ms_text(s.stats.max_ms));
+    let dw = t.width(11.0 * k, 400, &detail);
+    t.draw(&mut c, r - dw, y, 11.0 * k, 400, MUTED, &detail);
+    y += 16.0 * k;
+    graph(&mut c, l, y, w - 28.0 * k, 44.0 * k, &s.history_ms, true);
+    y += 52.0 * k;
+
+    // System.
+    t.draw(&mut c, l, y, 11.0 * k, 600, CELESTE_SOFT, "SYSTEM");
+    y += 16.0 * k;
+    let cpu = format!("CPU  {}", trunc(&short_name(&s.cpu_name), 26));
+    row(&mut c, t, k, l, r, y, &cpu, &pct_text(s.cpu_pct), WHITE);
+    y += 15.0 * k;
+    let gpu = format!("GPU  {}", trunc(&short_name(&s.gpu_name), 22));
+    row(&mut c, t, k, l, r, y, &gpu, &pct_text(s.gpu_busy_pct.map(|v| v as f32)), WHITE);
+    y += 15.0 * k;
+    let ram_label = format!("RAM  {}", trunc(ram_name(), 24));
+    row(&mut c, t, k, l, r, y, &ram_label, &pair_gb(s.sys_ram), WHITE);
+    y += 15.0 * k;
+    let process = s.proc_ram.map_or_else(|| NA.to_owned(), |p| format!("{:.1} GB", gib(p)));
+    row(&mut c, t, k, l, r, y, "ASAP process (commit)", &process, WHITE);
+    y += 15.0 * k;
+    let vram = match (s.vram, s.vram_dedicated) {
+        (Some((used, _)), Some(total)) if total > 0 => format!("{:.1} / {:.1} GB", gib(used), gib(total)),
+        (Some(v), _) => pair_gb(Some(v)),
+        _ => NA.to_owned(),
+    };
+    row(&mut c, t, k, l, r, y, "VRAM", &vram, WHITE);
+    y += 20.0 * k;
+
+    // Rendering.
+    t.draw(&mut c, l, y, 11.0 * k, 600, CELESTE_SOFT, "RENDER");
+    y += 16.0 * k;
+    let (fsr, internal, output) = render_labels(s);
+    row(&mut c, t, k, l, r, y, "Internal / output", &format!("{internal}  \u{2192}  {output}"), WHITE);
+    y += 15.0 * k;
+    row(&mut c, t, k, l, r, y, "Upscaler", &fsr, if s.fsr_version > 0 { CELESTE } else { MUTED });
+    y += 15.0 * k;
+    let (fg, fg_color) = fg_label(s);
+    row(&mut c, t, k, l, r, y, "Frame Generation", &fg, fg_color);
+    y += 15.0 * k;
+    let per = |v: Option<f64>| v.map_or_else(|| NA.to_owned(), |v| format!("{:.0}", v.round()));
+    let diag = format!("{} draws · {} dropped · {} cut", per(s.draws), per(s.dropped), per(s.refused));
+    let flagged = s.dropped.is_some_and(|v| v >= 1.0) || s.refused.is_some_and(|v| v >= 1.0);
+    row(&mut c, t, k, l, r, y, "Per frame", &diag, if flagged { WARN } else { MUTED });
+
+    // Footer.
+    let vw = t.width(10.0 * k, 400, VERSION);
+    let bottom = c.h as f32 - 17.0 * k;
+    t.draw(&mut c, r - vw, bottom, 10.0 * k, 400, FAINT_TEXT, VERSION);
+    c
+}
+
+const FAINT_TEXT: [u8; 3] = [96, 106, 120];
+
+/// The banner shown while shaders are compiled in the background.
+fn paint_banner(remaining: u64, peak: u64, t: &mut Text, k: f32) -> Canvas {
+    let mut c = card(BANNER, k);
+    let w = c.w as f32;
+    t.draw(&mut c, 16.0 * k, 10.0 * k, 14.0 * k, 600, WHITE, &format!("Compiling shaders \u{2014} {remaining} left"));
+    t.draw(&mut c, 16.0 * k, 29.0 * k, 11.0 * k, 400, MUTED, "Frame rate and lighting settle once this is done");
+    let (bx, by, bw, bh) = (16.0 * k, 48.0 * k, w - 32.0 * k, 5.0 * k);
+    c.rounded(bx, by, bw, bh, bh / 2.0, FAINT, 255);
+    let total = peak.max(remaining).max(1);
+    let done = total.saturating_sub(remaining) as f32 / total as f32;
+    c.rounded(bx, by, (bw * done).max(bh), bh, bh / 2.0, CELESTE, 255);
+    c
+}
+
+/// Top-center origin for the banner, moved to the bottom if the
+/// overlay's box would cover it.
+fn banner_origin(screen: (u32, u32), banner: (u32, u32), pad: u32, hud_box: Option<(u32, u32, u32, u32)>) -> (u32, u32) {
     let bw = banner.0.min(screen.0);
     let bh = banner.1.min(screen.1);
-    let pad = 12 * scale;
     let x = screen.0.saturating_sub(bw) / 2;
     let top_y = pad.min(screen.1.saturating_sub(bh));
     if let Some((hx, hy, hw, hh)) = hud_box {
         let overlaps = x < hx + hw && x + bw > hx && top_y < hy + hh && top_y + bh > hy;
         if overlaps {
-            let bot_y = screen.1.saturating_sub(bh + pad);
-            return (x, bot_y);
+            return (x, screen.1.saturating_sub(bh + pad));
         }
     }
     (x, top_y)
 }
 
-/// The buffers of a box that size and format.
-struct Buffers {
-    format: DXGI_FORMAT,
-    scale: u32,
+fn trunc(s: &str, max: usize) -> String {
+    if s.chars().count() <= max { s.to_owned() } else { s.chars().take(max).collect() }
+}
+
+const SHADER: &str = r#"
+#define RS "RootConstants(num32BitConstants=4, b0), DescriptorTable(SRV(t0), visibility=SHADER_VISIBILITY_PIXEL)"
+cbuffer C : register(b0) { int2 origin; uint linear_out; uint unused; };
+Texture2D<float4> img : register(t0);
+[RootSignature(RS)]
+float4 vs(uint id : SV_VertexID) : SV_Position {
+    float2 uv = float2((id << 1) & 2, id & 2);
+    return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+[RootSignature(RS)]
+float4 ps(float4 at : SV_Position) : SV_Target {
+    int2 p = int2(at.xy) - origin;
+    float4 c = img.Load(int3(p, 0));
+    if (linear_out != 0) c.rgb = pow(abs(c.rgb), 2.2);
+    return c;
+}
+"#;
+
+fn compile(entry: PCSTR, target: PCSTR) -> windows::core::Result<ID3DBlob> {
+    let mut code: Option<ID3DBlob> = None;
+    // SAFETY: the source and names live through the call; the out pointer is ours.
+    unsafe {
+        D3DCompile(SHADER.as_ptr().cast(), SHADER.len(), s!("asap_overlay"), None, None, entry, target, 0, 0, &mut code, None)?;
+    }
+    code.ok_or_else(windows::core::Error::empty)
+}
+
+/// The pipeline that blends pictures over the back buffer, one per format.
+struct Blender {
+    vs: ID3DBlob,
+    ps: ID3DBlob,
+    root: ID3D12RootSignature,
+    psos: HashMap<i32, ID3D12PipelineState>,
+    heap: ID3D12DescriptorHeap,
+    step: u32,
+}
+
+// SAFETY: D3D12 objects are free-threaded; blobs are read only.
+unsafe impl Send for Blender {}
+
+/// Views the blender holds: two for the overlay and two for the banner, used in
+/// turn, so a picture made again never rewrites a view a frame in flight reads.
+const SLOTS: u32 = 4;
+
+impl Blender {
+    fn new(host: &Host) -> windows::core::Result<Blender> {
+        let (vs, ps) = (compile(s!("vs"), s!("vs_5_1"))?, compile(s!("ps"), s!("ps_5_1"))?);
+        // SAFETY: the blob's own bytes; plain creation.
+        unsafe {
+            let bytes = std::slice::from_raw_parts(vs.GetBufferPointer().cast::<u8>(), vs.GetBufferSize());
+            let root: ID3D12RootSignature = host.device.CreateRootSignature(0, bytes)?;
+            let heap: ID3D12DescriptorHeap = host.device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                NumDescriptors: SLOTS,
+                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                NodeMask: 0,
+            })?;
+            let step = host.device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            Ok(Blender { vs, ps, root, psos: HashMap::new(), heap, step })
+        }
+    }
+
+    fn pso(&mut self, host: &Host, format: DXGI_FORMAT) -> Option<ID3D12PipelineState> {
+        if let Some(p) = self.psos.get(&format.0) {
+            return Some(p.clone());
+        }
+        let code = |b: &ID3DBlob| D3D12_SHADER_BYTECODE {
+            // SAFETY: a live blob.
+            pShaderBytecode: unsafe { b.GetBufferPointer() },
+            // SAFETY: as above.
+            BytecodeLength: unsafe { b.GetBufferSize() },
+        };
+        let mut desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
+            // SAFETY: borrowed for the call; the root signature outlives it.
+            pRootSignature: unsafe { std::mem::transmute_copy(&self.root) },
+            VS: code(&self.vs),
+            PS: code(&self.ps),
+            SampleMask: u32::MAX,
+            RasterizerState: D3D12_RASTERIZER_DESC {
+                FillMode: D3D12_FILL_MODE_SOLID,
+                CullMode: D3D12_CULL_MODE_NONE,
+                DepthClipEnable: true.into(),
+                ..Default::default()
+            },
+            PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
+            NumRenderTargets: 1,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            ..Default::default()
+        };
+        desc.RTVFormats[0] = format;
+        desc.BlendState.RenderTarget[0] = D3D12_RENDER_TARGET_BLEND_DESC {
+            BlendEnable: true.into(),
+            LogicOpEnable: false.into(),
+            SrcBlend: D3D12_BLEND_SRC_ALPHA,
+            DestBlend: D3D12_BLEND_INV_SRC_ALPHA,
+            BlendOp: D3D12_BLEND_OP_ADD,
+            SrcBlendAlpha: D3D12_BLEND_ONE,
+            DestBlendAlpha: D3D12_BLEND_INV_SRC_ALPHA,
+            BlendOpAlpha: D3D12_BLEND_OP_ADD,
+            LogicOp: D3D12_LOGIC_OP_NOOP,
+            RenderTargetWriteMask: D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8,
+        };
+        // SAFETY: a complete description.
+        let pso: ID3D12PipelineState = match unsafe { host.device.CreateGraphicsPipelineState(&desc) } {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(error = %e, format = format.0, "ASAP overlay: no blend pipeline for this format");
+                return None;
+            }
+        };
+        // Keep the root signature alive in the description's borrow.
+        let _ = &desc;
+        self.psos.insert(format.0, pso.clone());
+        Some(pso)
+    }
+}
+
+/// One picture on the card: an RGBA8 texture, the uploads it is filled
+/// from in turn, and its view in the blender's heap.
+struct Sprite {
+    slot: u32,
     width: u32,
     height: u32,
     pitch: u32,
     uploads: Vec<(ID3D12Resource, *mut u8)>,
-    card: ID3D12Resource,
-    /// The upload written last.
+    texture: ID3D12Resource,
     turn: usize,
-    /// It is not in the card's buffer yet.
     fresh: bool,
-    /// `card` has already been copied into once and now sits in `COPY_SOURCE`.
-    uploaded: bool,
+    readable: bool,
 }
 
-// SAFETY: free-threaded resources, and memory only written under the presenter's lock.
-unsafe impl Send for Buffers {}
+// SAFETY: free-threaded resources; the mappings are written under the presenter's lock.
+unsafe impl Send for Sprite {}
 
-impl Buffers {
-    fn new(host: &Host, format: DXGI_FORMAT, scale: u32, logical_w: u32, logical_h: u32) -> Option<Buffers> {
-        let width = logical_w * scale;
-        let height = logical_h * scale;
-        let pitch = (width * bpp(format)? as u32).next_multiple_of(256);
+impl Sprite {
+    fn new(host: &Host, blender: &Blender, slot: u32, (width, height): (u32, u32)) -> Option<Sprite> {
+        let pitch = (width * 4).next_multiple_of(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
         let bytes = u64::from(pitch) * u64::from(height);
         let uploads = (0..UPLOADS).map(|_| host.upload_buffer(bytes)).collect::<Option<Vec<_>>>()?;
-        let heap = D3D12_HEAP_PROPERTIES {
-            Type: D3D12_HEAP_TYPE_DEFAULT,
-            ..Default::default()
-        };
         let desc = D3D12_RESOURCE_DESC {
-            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
-            Width: bytes,
-            Height: 1,
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: u64::from(width),
+            Height: height,
             DepthOrArraySize: 1,
             MipLevels: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
             ..Default::default()
         };
-        let mut card: Option<ID3D12Resource> = None;
-        // SAFETY: plain creation of a buffer.
+        let mut texture: Option<ID3D12Resource> = None;
+        // SAFETY: plain creation of a texture and of its view in our heap.
         unsafe {
             host.device
-                .CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut card)
+                .CreateCommittedResource(
+                    &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                    D3D12_HEAP_FLAG_NONE,
+                    &desc,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    None,
+                    &mut texture,
+                )
                 .ok()?;
+            let texture = texture?;
+            let at = D3D12_CPU_DESCRIPTOR_HANDLE {
+                ptr: blender.heap.GetCPUDescriptorHandleForHeapStart().ptr + (slot * blender.step) as usize,
+            };
+            host.device.CreateShaderResourceView(&texture, None, at);
+            Some(Sprite { slot, width, height, pitch, uploads, texture, turn: 0, fresh: false, readable: false })
         }
-        Some(Buffers {
-            format,
-            scale,
-            width,
-            height,
-            pitch,
-            uploads,
-            card: card?,
-            turn: 0,
-            fresh: false,
-            uploaded: false,
-        })
     }
 
-    fn write_canvas(&mut self, canvas: &Canvas) {
-        let picture = canvas.pack(self.scale, self.format, self.pitch as usize);
+    fn write(&mut self, canvas: &Canvas) {
+        debug_assert_eq!((canvas.w, canvas.h), (self.width as usize, self.height as usize));
+        let picture = canvas.pack(self.pitch as usize);
         self.turn = (self.turn + 1) % UPLOADS;
-        // SAFETY: a mapped upload buffer of the picture's size, which the card read a second or more ago.
+        // SAFETY: a mapped upload buffer of the picture's size that the card read a second or more ago.
         unsafe { std::ptr::copy_nonoverlapping(picture.as_ptr(), self.uploads[self.turn].1, picture.len()) };
         self.fresh = true;
     }
 
-    fn copy_to(
-        &mut self,
-        list: &ID3D12GraphicsCommandList,
-        back: &ID3D12Resource,
-        (screen_w, screen_h): (u32, u32),
-        (dst_x, dst_y): (u32, u32),
-    ) {
-        // SAFETY: an open list and live resources; the box lies within both.
+    /// Records the upload, if there is a new picture.
+    fn upload(&mut self, list: &ID3D12GraphicsCommandList) {
+        if !std::mem::take(&mut self.fresh) {
+            return;
+        }
+        let before = if self.readable { D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE } else { D3D12_RESOURCE_STATE_COMMON };
+        // SAFETY: an open list; live resources; the box lies within both.
         unsafe {
-            if std::mem::take(&mut self.fresh) {
-                if self.uploaded {
-                    list.ResourceBarrier(&[transition(
-                        &self.card,
-                        D3D12_RESOURCE_STATE_COPY_SOURCE,
-                        D3D12_RESOURCE_STATE_COPY_DEST,
-                    )]);
-                }
-                list.CopyResource(&self.card, &self.uploads[self.turn].0);
-                list.ResourceBarrier(&[transition(
-                    &self.card,
-                    D3D12_RESOURCE_STATE_COPY_DEST,
-                    D3D12_RESOURCE_STATE_COPY_SOURCE,
-                )]);
-                self.uploaded = true;
-            }
+            list.ResourceBarrier(&[transition(&self.texture, before, D3D12_RESOURCE_STATE_COPY_DEST)]);
             let from = D3D12_TEXTURE_COPY_LOCATION {
-                pResource: std::mem::transmute_copy(&self.card),
+                pResource: std::mem::transmute_copy(&self.uploads[self.turn].0),
                 Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
                 Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
                     PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
                         Offset: 0,
                         Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
-                            Format: self.format,
+                            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
                             Width: self.width,
                             Height: self.height,
                             Depth: 1,
@@ -878,48 +1201,48 @@ impl Buffers {
                 },
             };
             let to = D3D12_TEXTURE_COPY_LOCATION {
-                pResource: std::mem::transmute_copy(back),
+                pResource: std::mem::transmute_copy(&self.texture),
                 Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
                 Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
             };
-            let part = D3D12_BOX {
-                left: 0,
-                top: 0,
-                front: 0,
-                right: self.width.min(screen_w.saturating_sub(dst_x)),
-                bottom: self.height.min(screen_h.saturating_sub(dst_y)),
-                back: 1,
-            };
-            list.CopyTextureRegion(&to, dst_x, dst_y, 0, &from, Some(&part));
+            list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
+            list.ResourceBarrier(&[transition(
+                &self.texture,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+            )]);
+        }
+        self.readable = true;
+    }
+
+    fn retire(self) {
+        crate::host::retire_resource(self.texture);
+        for (upload, _) in self.uploads {
+            crate::host::retire_resource(upload);
         }
     }
 }
 
-/// The panel of a presenter.
+/// The overlay of a presenter.
 pub(super) struct Panel {
     since: Instant,
     frames: u32,
-    last: Instant,
-    worst: f64,
-    /// What this took since the last text.
-    cost: Duration,
     before: Counters,
-    last_fg_generated: u64,
-    history: VecDeque<f32>,
     cpu: CpuMeter,
-    last_size: (u32, u32),
+    screen: (u32, u32),
     snap: Option<Snapshot>,
     changed: bool,
-    buffers: Option<Buffers>,
+    blender: Option<Blender>,
     failed: bool,
-    /// Live shader-compilation banner state (shown automatically whenever `pipeline::making() > 0`).
+    text: Option<Text>,
+    hud: Option<(Mode, f32, Sprite)>,
+    banner: Option<(f32, Sprite)>,
     compile_making: u64,
     compile_peak: u64,
     compile_since: Instant,
     compile_zero_since: Option<Instant>,
     compile_changed: bool,
-    banner: Option<Buffers>,
-    banner_failed: bool,
+    refused_seen: u64,
 }
 
 impl Panel {
@@ -928,44 +1251,102 @@ impl Panel {
         Panel {
             since: now,
             frames: 0,
-            last: now,
-            worst: 0.0,
-            cost: Duration::ZERO,
             before: Counters::default(),
-            last_fg_generated: 0,
-            history: VecDeque::with_capacity(HISTORY),
             cpu: CpuMeter::default(),
-            last_size: (0, 0),
+            screen: (0, 0),
             snap: None,
             changed: false,
-            buffers: None,
+            blender: None,
             failed: false,
+            text: None,
+            hud: None,
+            banner: None,
             compile_making: 0,
             compile_peak: 0,
             compile_since: now,
             compile_zero_since: None,
             compile_changed: false,
-            banner: None,
-            banner_failed: false,
+            refused_seen: super::BUDGET_REFUSED_TOTAL.load(Ordering::Relaxed),
         }
     }
 
-    /// A frame was presented; `line`: the counters go back to 0 right behind
-    /// this call. (Not shown it asks for the key's state and shader queue.)
+    /// A frame was presented; `line`: the frame line's counters go back to
+    /// 0 right after this call.
     pub(super) fn frame(&mut self, line: bool) {
         if pressed() {
-            shown().fetch_xor(true, Ordering::Relaxed);
+            let next = mode().next();
+            mode_cell().store(next as u8, Ordering::Relaxed);
+            self.changed = true;
+            self.frames = 0;
+            tracing::info!(mode = ?next, "ASAP Performance Monitor (F3)");
         }
         let now = Instant::now();
+        self.track_compiles(now);
+        if mode() == Mode::Hidden {
+            self.frames = 0;
+            return;
+        }
+        if self.frames == 0 {
+            (self.since, self.before) = (now, Counters::now());
+            self.refused_seen = super::BUDGET_REFUSED_TOTAL.load(Ordering::Relaxed);
+            self.cpu.sample();
+        }
+        self.frames += 1;
+        let elapsed = now - self.since;
+        if self.snap.is_some() && elapsed < EVERY && !(line && elapsed * 2 >= EVERY) {
+            return;
+        }
+        let Some(host) = super::host() else { return };
+        self.cpu.sample();
+        let frames = f64::from(self.frames.max(1));
+        let counters = Counters::now();
+        let c = counters.since(self.before, frames);
+        self.before = counters;
+        let refused_total = super::BUDGET_REFUSED_TOTAL.load(Ordering::Relaxed);
+        let refused = refused_total.saturating_sub(self.refused_seen) as f64 / frames;
+        self.refused_seen = refused_total;
+        let stats = crate::perfmon::stats();
+        // The card's idle time per frame against the frame's time.
+        let frame_ms = elapsed.as_secs_f64() * 1e3 / frames;
+        let measured = self.frames > 1 && frame_ms > 0.0;
+        let gpu_busy_pct =
+            measured.then(|| ((1.0 - (c[1] / 1e3).min(frame_ms) / frame_ms) * 100.0).clamp(0.0, 100.0).round() as u32);
+        let [local, _shared] = host.sample_video_memory();
+        let (sys_used, sys_total, _, _) = system_memory();
+        let (gpu_name, dedicated) = gpu_info(host);
+        let upscaler = crate::external::upscaler_status();
+        let private = process_private_bytes();
+        self.snap = Some(Snapshot {
+            stats,
+            history_ms: crate::perfmon::recent_ms(400),
+            fg_loaded: crate::framegen::loaded_version(),
+            fg_active: crate::framegen::active(),
+            fsr_version: upscaler.0,
+            render_size: upscaler.1,
+            output_size: upscaler.2,
+            screen: self.screen,
+            cpu_name: cpu_name().to_owned(),
+            cpu_pct: (!self.cpu.cores_pct.is_empty()).then_some(self.cpu.total_pct),
+            gpu_name,
+            gpu_busy_pct,
+            proc_ram: (private > 0).then_some(private),
+            sys_ram: (sys_total > 0).then_some((sys_used, sys_total)),
+            vram: local.map(|s| (s.CurrentUsage, s.Budget)),
+            vram_dedicated: dedicated,
+            draws: measured.then_some(c[10]),
+            dropped: measured.then_some(c[8]),
+            refused: measured.then_some(refused),
+        });
+        self.changed = true;
+        (self.since, self.frames) = (now, 0);
+    }
+
+    fn track_compiles(&mut self, now: Instant) {
         let making = crate::pipeline::making();
         if making > 0 {
             self.compile_zero_since = None;
-            if making > self.compile_peak {
-                self.compile_peak = making;
-            }
-            if self.compile_making == 0
-                || (self.compile_making != making && now.duration_since(self.compile_since) >= EVERY)
-            {
+            self.compile_peak = self.compile_peak.max(making);
+            if self.compile_making == 0 || (self.compile_making != making && now.duration_since(self.compile_since) >= EVERY) {
                 self.compile_making = making;
                 self.compile_since = now;
                 self.compile_changed = true;
@@ -979,175 +1360,141 @@ impl Panel {
             self.compile_peak = 0;
             self.compile_zero_since = None;
         }
-        if !shown().load(Ordering::Relaxed) {
-            self.frames = 0;
-            return;
-        }
-        let dt_ms = (now - self.last).as_secs_f64() * 1e3;
-        if self.frames == 0 && now - self.last > 2 * EVERY {
-            (self.since, self.last, self.worst, self.before) = (now, now, 0.0, Counters::now());
-            self.frames = 0;
-            self.cpu.sample();
-        } else {
-            if self.history.len() == HISTORY {
-                self.history.pop_front();
-            }
-            self.history.push_back(dt_ms as f32);
-            self.worst = self.worst.max(dt_ms);
-            self.last = now;
-        }
-        self.frames += 1;
-        let elapsed = now - self.since;
-        if elapsed < EVERY && !(line && elapsed * 2 >= EVERY) {
-            return;
-        }
-        let Some(host) = super::host() else { return };
-        self.cpu.sample();
-        let frames = f64::from(self.frames);
-        let counters = Counters::now();
-        let c = counters.since(self.before, frames);
-        self.before = counters;
-
-        let ms = elapsed.as_secs_f64() * 1e3 / frames;
-        let fps = 1e3 / ms.max(0.001);
-        let idle = (c[1] / 1e3).min(ms);
-        let gpu_ms = (ms - idle).max(0.0);
-        let gpu_pct = ((gpu_ms / ms.max(0.001)) * 100.0).clamp(0.0, 100.0).round() as u32;
-        let submit_ms = c[0] / 1e3;
-
-        // 1% low FPS from recent history.
-        let low1_fps = if !self.history.is_empty() {
-            let mut sorted: Vec<f32> = self.history.iter().copied().collect();
-            sorted.sort_by(|a, b| a.total_cmp(b));
-            let idx = (sorted.len() * 99 / 100).min(sorted.len() - 1);
-            1e3 / f64::from(sorted[idx]).max(0.001)
-        } else {
-            fps
-        };
-
-        let private = process_private_bytes();
-        let [local, shared] = host.sample_video_memory();
-        let all_tex = crate::resource::HOST_TEXTURES[1].load(Ordering::Relaxed);
-        let filled_tex = crate::resource::KINDS[1].load(Ordering::Relaxed);
-        let rt_bytes = all_tex.saturating_sub(filled_tex);
-        let pool_bytes = crate::pool::memory()[0] << 20;
-        let tex_bytes = filled_tex.max(pool_bytes) + crate::tiles::given_total();
-        let [buf_bytes, bvh_bytes] = crate::shadow::vram_breakdown();
-        let known = rt_bytes + tex_bytes + buf_bytes + bvh_bytes;
-        let other = local.map(|s| s.CurrentUsage.saturating_sub(known));
-        let (sys_used, sys_total, sys_commit, _) = system_memory();
-        let (gpu_name, dedicated) = gpu_info(host);
-        let (fg_mode, fg_total) = crate::framegen::hud_status();
-        let upscaler = crate::external::upscaler_status();
-        let fg_delta = fg_total.saturating_sub(self.last_fg_generated);
-        self.last_fg_generated = fg_total;
-        let fg_out_fps = (fg_mode != 0 && fg_delta > 0)
-            .then(|| (frames + fg_delta as f64) / elapsed.as_secs_f64().max(0.001));
-
-        self.snap = Some(Snapshot {
-            fps,
-            fg_mode,
-            fg_enabled: crate::framegen::enabled(),
-            fg_out_fps,
-            fg_loaded: crate::framegen::loaded_version(),
-            fsr_version: upscaler.0,
-            render_size: upscaler.1,
-            output_size: upscaler.2,
-            frame_ms: ms,
-            gpu_ms,
-            gpu_pct,
-            submit_ms,
-            low1_fps,
-            max_ms: self.worst,
-            draws: c[10].round() as u64,
-            dropped: c[8].round() as u64,
-            width: self.last_size.0,
-            height: self.last_size.1,
-            gpu_name,
-            vram_local: local.map(|s| (s.CurrentUsage, s.Budget)),
-            vram_dedicated: dedicated,
-            vram_shared: shared.map(|s| s.CurrentUsage),
-            vram_rt_gb: gib(rt_bytes),
-            vram_tex_gb: gib(tex_bytes),
-            vram_buf_gb: gib(buf_bytes),
-            vram_bvh_gb: gib(bvh_bytes),
-            vram_other: other,
-            cpu_name: cpu_name().to_owned(),
-            ram_name: ram_name().to_owned(),
-            cpu_pct: self.cpu.total_pct,
-            cores_pct: self.cpu.cores_pct.clone(),
-            proc_ram_gb: gib(private),
-            sys_ram_used_gb: gib(sys_used),
-            sys_ram_total_gb: gib(sys_total),
-            sys_commit_gb: gib(sys_commit),
-            history_ms: self.history.iter().copied().collect(),
-        });
-        self.changed = true;
-        (self.since, self.frames, self.worst) = (now, 0, 0.0);
-        self.cost = now.elapsed();
     }
 
-    /// Records the copy of the HUD box and/or shader-compilation banner onto
-    /// `back`, a buffer of the swap chain of that size and format in the state
-    /// to be copied into.
-    pub(super) fn draw(
-        &mut self,
-        host: &Host,
-        list: &HostList,
-        back: &ID3D12Resource,
-        (width, height): (u32, u32),
-        format: DXGI_FORMAT,
-    ) {
-        self.last_size = (width, height);
-        let draw_hud = shown().load(Ordering::Relaxed) && !self.failed && self.snap.is_some();
-        let draw_banner = self.compile_making > 0 && !self.banner_failed;
-        if !draw_hud && !draw_banner {
+    /// Records the overlay and/or the compile banner blended over `back`, a
+    /// buffer of the swap chain of that size and format, in the copy
+    /// destination state (and left in it).
+    pub(super) fn draw(&mut self, host: &Host, list: &HostList, back: &ID3D12Resource, (width, height): (u32, u32), format: DXGI_FORMAT) {
+        self.screen = (width, height);
+        let mode = mode();
+        let draw_hud = mode != Mode::Hidden && self.snap.is_some();
+        let draw_banner = self.compile_making > 0;
+        if self.failed || (!draw_hud && !draw_banner) {
             return;
         }
-        let began = Instant::now();
-        // Not the title's: the frame recorder leaves it out.
         #[cfg(feature = "diagnostics")]
         let _ours = crate::replay::record::unrecorded();
-        let scale = scale(height);
+        if self.blender.is_none() {
+            match Blender::new(host) {
+                Ok(b) => self.blender = Some(b),
+                Err(e) => {
+                    tracing::warn!(error = %e, "ASAP overlay could not be made; it stays off");
+                    self.failed = true;
+                    return;
+                }
+            }
+        }
+        if self.text.is_none() {
+            self.text = Text::new();
+        }
+        let k = ui_scale(height);
+        let margin = (12.0 * k).round() as u32;
+        let Some(blender) = self.blender.as_mut() else { return };
+        let Some(pso) = blender.pso(host, format) else {
+            self.failed = true;
+            return;
+        };
+        let mut boxes: Vec<(u32, (u32, u32), (u32, u32))> = Vec::with_capacity(2);
         let mut hud_box = None;
 
-        if draw_hud && let Some(snap) = self.snap.as_ref() {
-            if self.buffers.as_ref().is_none_or(|b| (b.format, b.scale) != (format, scale)) {
-                // (What the card may still read stays: a picture's size changes once or twice in a run.)
-                std::mem::forget(self.buffers.take());
-                self.buffers = Buffers::new(host, format, scale, BASE_W, BASE_H);
-                self.failed = self.buffers.is_none();
+        if draw_hud && let (Some(snap), Some(text)) = (self.snap.as_ref(), self.text.as_mut()) {
+            let logical = if mode == Mode::Detailed { DETAILED } else { COMPACT };
+            let size = box_size(logical, k);
+            if self.hud.as_ref().is_none_or(|(m, kk, _)| *m != mode || *kk != k) {
+                let slot = match self.hud.take() {
+                    Some((_, _, old)) => {
+                        let next = old.slot ^ 1;
+                        old.retire();
+                        next
+                    }
+                    None => 0,
+                };
+                self.hud = Sprite::new(host, blender, slot, size).map(|s| (mode, k, s));
                 self.changed = true;
             }
-            if let Some(buffers) = &mut self.buffers {
+            if let Some((_, _, sprite)) = &mut self.hud {
                 if std::mem::take(&mut self.changed) {
-                    buffers.write_canvas(&paint_hud(snap));
+                    let canvas = if mode == Mode::Detailed { paint_detailed(snap, text, k) } else { paint_compact(snap, text, k) };
+                    sprite.write(&canvas);
                 }
-                let (w, h) = size(scale);
-                let (dst_x, dst_y) = panel_origin(corner(), (width, height), (w, h));
-                buffers.copy_to(&list.list, back, (width, height), (dst_x, dst_y));
-                hud_box = Some((dst_x, dst_y, w.min(width), h.min(height)));
+                sprite.upload(&list.list);
+                let origin = panel_origin(corner(), (width, height), size, margin);
+                hud_box = Some((origin.0, origin.1, size.0, size.1));
+                boxes.push((sprite.slot, origin, size));
             }
         }
-
-        if draw_banner {
-            if self.banner.as_ref().is_none_or(|b| (b.format, b.scale) != (format, scale)) {
-                std::mem::forget(self.banner.take());
-                self.banner = Buffers::new(host, format, scale, BANNER_W, BANNER_H);
-                self.banner_failed = self.banner.is_none();
+        if draw_banner && let Some(text) = self.text.as_mut() {
+            let size = box_size(BANNER, k);
+            if self.banner.as_ref().is_none_or(|(kk, _)| *kk != k) {
+                let slot = match self.banner.take() {
+                    Some((_, old)) => {
+                        let next = old.slot ^ 1;
+                        old.retire();
+                        next
+                    }
+                    None => 2,
+                };
+                self.banner = Sprite::new(host, blender, slot, size).map(|s| (k, s));
                 self.compile_changed = true;
             }
-            if let Some(banner) = &mut self.banner {
+            if let Some((_, sprite)) = &mut self.banner {
                 if std::mem::take(&mut self.compile_changed) {
-                    banner.write_canvas(&paint_compile_banner(self.compile_making, self.compile_peak));
+                    sprite.write(&paint_banner(self.compile_making, self.compile_peak, text, k));
                 }
-                let bsize = (BANNER_W * scale, BANNER_H * scale);
-                let origin = banner_origin((width, height), bsize, scale, hud_box);
-                banner.copy_to(&list.list, back, (width, height), origin);
+                sprite.upload(&list.list);
+                boxes.push((sprite.slot, banner_origin((width, height), size, margin, hud_box), size));
             }
         }
+        if boxes.is_empty() {
+            return;
+        }
+        let Some(rtv) = host.rtv(Some(back), None) else { return };
+        let linear = u32::from(format == DXGI_FORMAT_R16G16B16A16_FLOAT);
+        // SAFETY: an open list, live resources, and our heap's views.
+        unsafe {
+            let l = &list.list;
+            l.ResourceBarrier(&[transition(back, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET)]);
+            l.OMSetRenderTargets(1, Some(&rtv.handle), false, None);
+            l.SetDescriptorHeaps(&[Some(blender.heap.clone())]);
+            l.SetGraphicsRootSignature(&blender.root);
+            l.SetPipelineState(&pso);
+            l.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            l.RSSetViewports(&[D3D12_VIEWPORT { Width: width as f32, Height: height as f32, MaxDepth: 1.0, ..Default::default() }]);
+            let gpu = blender.heap.GetGPUDescriptorHandleForHeapStart();
+            for (slot, (x, y), (w, h)) in boxes {
+                let (w, h) = (w.min(width.saturating_sub(x)), h.min(height.saturating_sub(y)));
+                l.RSSetScissorRects(&[windows::Win32::Foundation::RECT {
+                    left: x as i32,
+                    top: y as i32,
+                    right: (x + w) as i32,
+                    bottom: (y + h) as i32,
+                }]);
+                let constants = [x, y, linear, 0];
+                l.SetGraphicsRoot32BitConstants(0, 4, constants.as_ptr().cast(), 0);
+                l.SetGraphicsRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: gpu.ptr + u64::from(slot * blender.step) });
+                l.DrawInstanced(3, 1, 0, 0);
+            }
+            l.ResourceBarrier(&[transition(back, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_DEST)]);
+        }
+        list.keep(&blender.heap);
+        if let Some((_, _, s)) = &self.hud {
+            list.keep(&s.texture);
+        }
+        if let Some((_, s)) = &self.banner {
+            list.keep(&s.texture);
+        }
+    }
+}
 
-        self.cost += began.elapsed();
+impl Drop for Panel {
+    fn drop(&mut self) {
+        if let Some((_, _, s)) = self.hud.take() {
+            s.retire();
+        }
+        if let Some((_, s)) = self.banner.take() {
+            s.retire();
+        }
     }
 }
 
@@ -1164,78 +1511,135 @@ fn busy_pct((pi, pt): (i64, i64), (ni, nt): (i64, i64)) -> f32 {
     ((1.0 - di / span as f32) * 100.0).clamp(0.0, 100.0)
 }
 
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Every character the HUD uses has its own picture, and no two look alike.
     #[test]
-    fn characters_differ() {
-        let used: Vec<u8> = (b'0'..=b'9').chain(b'A'..=b'Z').chain(*b"./-|%: ").collect();
-        for (i, a) in used.iter().enumerate() {
-            assert_ne!(glyph(*a), glyph(b'#'), "{} has a picture", *a as char);
-            assert!(glyph(*a).iter().all(|row| row >> GLYPH.0 == 0));
-            for b in &used[i + 1..] {
-                assert_ne!(glyph(*a), glyph(*b), "{} {}", *a as char, *b as char);
-            }
+    fn f3_cycles_compact_detailed_hidden() {
+        assert_eq!(Mode::Hidden.next(), Mode::Compact);
+        assert_eq!(Mode::Compact.next(), Mode::Detailed);
+        assert_eq!(Mode::Detailed.next(), Mode::Hidden);
+        for m in [Mode::Hidden, Mode::Compact, Mode::Detailed] {
+            assert_eq!(Mode::from_u8(m as u8), m);
         }
     }
 
+    #[test]
+    fn the_first_mode_comes_from_the_settings() {
+        assert_eq!(initial_mode(None, None), Mode::Hidden);
+        assert_eq!(initial_mode(Some("0"), Some("detailed")), Mode::Hidden);
+        assert_eq!(initial_mode(Some("1"), None), Mode::Compact);
+        assert_eq!(initial_mode(Some("1"), Some(" Detailed ")), Mode::Detailed);
+        assert_eq!(initial_mode(Some("1"), Some("compact")), Mode::Compact);
+    }
 
-    fn test_snapshot() -> Snapshot {
+    #[test]
+    fn corners_and_margins() {
+        assert_eq!(parse_corner(""), Corner::TopRight);
+        assert_eq!(parse_corner("bottom-left"), Corner::BottomLeft);
+        assert_eq!(panel_origin(Corner::TopLeft, (1920, 1080), (318, 112), 12), (12, 12));
+        assert_eq!(panel_origin(Corner::TopRight, (1920, 1080), (318, 112), 12), (1590, 12));
+        assert_eq!(panel_origin(Corner::BottomRight, (1920, 1080), (318, 112), 12), (1590, 956));
+        // A box wider than the screen sits at 0.
+        assert_eq!(panel_origin(Corner::TopRight, (200, 100), (318, 112), 12), (0, 0));
+    }
+
+    #[test]
+    fn scale_follows_the_height() {
+        assert_eq!(ui_scale(1080), 1.0);
+        assert_eq!(box_size(COMPACT, ui_scale(2160)), (636, 224));
+    }
+
+    fn snap() -> Snapshot {
         Snapshot {
-        fps: 32.0,
-        fg_mode: 4,
-        fg_enabled: true,
-        fg_out_fps: Some(64.0),
-        fg_loaded: 4,
-        fsr_version: 4,
-        render_size: [1920, 1080],
-        output_size: [3840, 2160],
-        frame_ms: 31.2,
-        gpu_ms: 28.7,
-        gpu_pct: 92,
-        submit_ms: 19.8,
-        low1_fps: 14.0,
-        max_ms: 95.0,
-        draws: 8903,
-        dropped: 0,
-        width: 2560,
-        height: 1440,
-        gpu_name: "AMD RADEON RX 9070 XT".into(),
-        vram_local: Some((11 << 30, 13 << 30)),
-        vram_dedicated: Some(16 << 30),
-        vram_shared: Some(4 << 30),
-        vram_rt_gb: 2.8,
-        vram_tex_gb: 3.5,
-        vram_buf_gb: 1.2,
-        vram_bvh_gb: 0.8,
-        vram_other: Some(3 << 30),
-        cpu_name: "AMD RYZEN 7 9800X3D".into(),
-        ram_name: "32GB DDR5-6000".into(),
-        cpu_pct: 34.0,
-        cores_pct: vec![60.0, 40.0, 90.0, 20.0],
-        proc_ram_gb: 32.4,
-        sys_ram_used_gb: 41.2,
-        sys_ram_total_gb: 61.4,
-        sys_commit_gb: 48.0,
-        history_ms: vec![28.0, 31.0, 85.0, 32.0],
-    }
+            stats: crate::perfmon::summarize(&[(1000.0 / 30.0, 1); 60]),
+            history_ms: vec![33.0, 34.0, 60.0, 33.0],
+            fg_loaded: 3,
+            fg_active: true,
+            fsr_version: 4,
+            render_size: [1920, 1080],
+            output_size: [3840, 2160],
+            screen: (3840, 2160),
+            cpu_name: "AMD Ryzen 9 7900X 12-Core Processor".into(),
+            cpu_pct: Some(34.0),
+            gpu_name: "AMD Radeon RX 6800 XT".into(),
+            gpu_busy_pct: Some(91),
+            proc_ram: Some(9 << 30),
+            sys_ram: Some((14 << 30, 32 << 30)),
+            vram: Some((11 << 30, 15 << 30)),
+            vram_dedicated: Some(16 << 30),
+            draws: Some(8900.0),
+            dropped: Some(0.0),
+            refused: Some(0.0),
+        }
     }
 
     #[test]
-    fn a_box_is_painted() {
-        let snap = test_snapshot();
-        let canvas = paint_hud(&snap);
-        for scale in [1u32, 2] {
-            let (width, height) = size(scale);
-            let pitch = (width * 4).next_multiple_of(256) as usize;
-            let packed = canvas.pack(scale, DXGI_FORMAT_R10G10B10A2_UNORM, pitch);
-            assert_eq!(packed.len(), pitch * height as usize);
-            let mut border = [0u8; 4];
-            encode(DXGI_FORMAT_R10G10B10A2_UNORM, BG, &mut border);
-            assert_eq!(&packed[0..4], &border);
+    fn labels_say_what_is_known_and_na_otherwise() {
+        let mut s = snap();
+        assert_eq!(render_labels(&s), ("FSR 4 Performance".into(), "1920\u{00d7}1080".into(), "3840\u{00d7}2160".into()));
+        assert_eq!(fg_label(&s).0, "FG 3 on");
+        s.fg_active = false;
+        assert_eq!(fg_label(&s).0, "FG 3 waiting");
+        s.fg_loaded = 0;
+        assert_eq!(fg_label(&s).0, "Off");
+        s.fsr_version = 0;
+        let (fsr, internal, output) = render_labels(&s);
+        assert_eq!((fsr.as_str(), internal.as_str()), ("Off (title's own)", NA));
+        assert_eq!(output, "3840\u{00d7}2160");
+        assert_eq!(fps_text(0.0), NA);
+        assert_eq!(ms_text(f64::NAN), NA);
+        assert_eq!(pct_text(None), NA);
+        assert_eq!(pair_gb(None), NA);
+        assert_eq!(fsr_mode([2560, 1440], [3840, 2160]), "Quality");
+    }
+
+    #[test]
+    fn the_card_is_semi_transparent_with_rounded_corners() {
+        let c = card(COMPACT, 1.0);
+        let at = |x: usize, y: usize| c.px[y * c.w + x];
+        assert_eq!(at(0, 0)[3], 0, "the corner is cut");
+        assert_eq!(at(c.w / 2, c.h / 2)[3], CARD_ALPHA, "the middle is see-through black");
+        assert_eq!(&at(c.w / 2, c.h / 2)[..3], &CARD);
+    }
+
+    #[test]
+    fn both_modes_paint_at_every_scale() {
+        let Some(mut text) = Text::new() else { return };
+        for k in [1.0, ui_scale(1440), ui_scale(2160)] {
+            let c = paint_compact(&snap(), &mut text, k);
+            assert_eq!((c.w as u32, c.h as u32), box_size(COMPACT, k));
+            let d = paint_detailed(&snap(), &mut text, k);
+            assert_eq!((d.w as u32, d.h as u32), box_size(DETAILED, k));
+            // Some text was drawn: opaque pixels exist.
+            assert!(d.px.iter().any(|p| p[3] == 255));
+            let b = paint_banner(10, 40, &mut text, k);
+            assert_eq!((b.w as u32, b.h as u32), box_size(BANNER, k));
         }
+    }
+
+    #[test]
+    fn the_banner_moves_off_the_overlay() {
+        assert_eq!(banner_origin((1920, 1080), (440, 64), 12, Some((1590, 12, 318, 112))), (740, 12));
+        assert_eq!(banner_origin((1280, 720), (440, 64), 12, Some((420, 12, 440, 112))), (420, 720 - 64 - 12));
+    }
+
+    #[test]
+    fn names_are_full_models_without_decorations() {
+        assert_eq!(short_name("AMD Ryzen 9 7900X 12-Core Processor"), "AMD RYZEN 9 7900X");
+        assert_eq!(short_name("Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz"), "INTEL CORE I5-10400F");
+        assert_eq!(short_name("AMD Radeon RX 6800 XT"), "AMD RADEON RX 6800 XT");
+    }
+
+    #[test]
+    fn counters_that_went_back_to_nothing_count_from_there() {
+        let (mut a, mut b) = (Counters::default(), Counters::default());
+        (a.0[0], b.0[0]) = (10, 30);
+        (a.0[1], b.0[1]) = (50, 20);
+        let c = b.since(a, 10.0);
+        assert_eq!((c[0], c[1]), (2.0, 2.0));
     }
 
     #[test]
@@ -1264,64 +1668,6 @@ mod tests {
         assert_eq!(memory_from_smbios(&[]), (None, 0));
     }
 
-    #[test]
-    fn upscaler_and_frame_generation_labels() {
-        let mut s = test_snapshot();
-        assert_eq!(upscale_labels(&s), ("1920X1080>3840X2160".to_owned(), "FSR4 PERF".to_owned()));
-        assert_eq!(fg_label(&s).0, "FG4 ML 64FPS");
-        (s.render_size, s.fsr_version) = ([2560, 1440], 3);
-        assert_eq!(upscale_labels(&s).1, "FSR3 QUALITY");
-        s.fsr_version = 0;
-        assert_eq!(upscale_labels(&s), ("2560X1440".to_owned(), "NATIVE".to_owned()));
-        (s.fg_mode, s.fg_out_fps) = (0, None);
-        assert_eq!(fg_label(&s).0, "FG4 WAITING");
-        s.fg_loaded = 0;
-        assert_eq!(fg_label(&s).0, "FG OFF");
-    }
-
-    #[test]
-    fn names_are_full_models_without_decorations() {
-        assert_eq!(short_name("AMD Ryzen 7 9800X3D 8-Core Processor"), "AMD RYZEN 7 9800X3D");
-        assert_eq!(short_name("Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz"), "INTEL CORE I5-10400F");
-        assert_eq!(short_name("AMD Radeon RX 9070 XT"), "AMD RADEON RX 9070 XT");
-        assert_eq!(short_name("Intel(R) Arc(TM) A770 Graphics"), "INTEL ARC A770 GRAPHICS");
-    }
-
-    #[test]
-    fn counters_that_went_back_to_nothing_count_from_there() {
-        let (mut a, mut b) = (Counters::default(), Counters::default());
-        (a.0[0], b.0[0]) = (10, 30);
-        (a.0[1], b.0[1]) = (50, 20);
-        let c = b.since(a, 10.0);
-        assert_eq!((c[0], c[1]), (2.0, 2.0));
-    }
-
-    #[test]
-    fn panel_origin_places_in_requested_corner() {
-        assert_eq!(panel_origin(Corner::TopLeft, (1920, 1080), (540, 354)), (0, 0));
-        assert_eq!(panel_origin(Corner::TopRight, (1920, 1080), (540, 354)), (1380, 0));
-        assert_eq!(panel_origin(Corner::BottomLeft, (1920, 1080), (540, 354)), (0, 726));
-        assert_eq!(panel_origin(Corner::BottomRight, (1920, 1080), (540, 354)), (1380, 726));
-        assert_eq!(panel_origin(Corner::TopRight, (300, 200), (540, 354)), (0, 0));
-    }
-
-    #[test]
-    fn shader_compile_banner_paints_and_avoids_hud_overlap() {
-        let canvas = paint_compile_banner(120, 400);
-        let pitch = (BANNER_W * 4).next_multiple_of(256) as usize;
-        let packed = canvas.pack(1, DXGI_FORMAT_R8G8B8A8_UNORM, pitch);
-        assert_eq!(packed.len(), pitch * BANNER_H as usize);
-        // On 1080p with top-right HUD (1380..1920), top-center (720..1200) does not overlap.
-        assert_eq!(
-            banner_origin((1920, 1080), (BANNER_W, BANNER_H), 1, Some((1380, 0, 540, 354))),
-            (720, 12),
-        );
-        // On 720p with top-right HUD (740..1280), top-center (400..880) overlaps -> moves to bottom.
-        assert_eq!(
-            banner_origin((1280, 720), (BANNER_W, BANNER_H), 1, Some((740, 0, 540, 354))),
-            (400, 720 - BANNER_H - 12),
-        );
-    }
 }
 
 #[cfg(test)]
