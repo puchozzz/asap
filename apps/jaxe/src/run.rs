@@ -165,6 +165,9 @@ pub fn run(
     }
     let cfg = jaxe_core::Config::load()?;
     let fsr = fsr_4k::FsrPreset::requested()?;
+    if execute {
+        jaxe_core::brand::stage(jaxe_core::brand::Stage::Preparing, "");
+    }
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let mut prepared = jaxe_loader::prepare(&original)?;
     let hash = prepared.original_hash.to_hex();
@@ -413,6 +416,7 @@ pub fn run(
         println!("not executing (pass --execute to start the title)");
         return Ok(());
     }
+    jaxe_core::brand::stage(jaxe_core::brand::Stage::Loaded, "");
     jaxe_loader::report_crashes();
     jaxe_loader::set_before_thread_shutdown(jaxe_hle::known_pipelines::flush);
     jaxe_loader::log_crashes_to(temp.with_file_name("crashes.log"));
@@ -431,6 +435,7 @@ pub fn run(
     jaxe_hle::runtime::set_title_dll_loader(Box::new(move |file| {
         late.load(file, show).map_err(|e| format!("{e:#}"))
     }));
+    jaxe_core::brand::stage(jaxe_core::brand::Stage::Running, "");
     // SAFETY: imports are bound; from here on we run title code.
     let main = unsafe { Arc::new(image).spawn_main(dlls)? };
     let code = main

@@ -1508,7 +1508,20 @@ pub(crate) fn made_host() -> Option<&'static Host> {
 /// behaves as before: nothing executes).
 pub(crate) fn host() -> Option<&'static Host> {
     HOST.get_or_init(|| match create() {
-        Ok(host) => Some(host),
+        Ok(host) => {
+            let name = host
+                .adapter
+                .as_ref()
+                // SAFETY: a plain query.
+                .and_then(|a| unsafe { a.GetDesc1() }.ok())
+                .map(|d| {
+                    let end = d.Description.iter().position(|&c| c == 0).unwrap_or(d.Description.len());
+                    String::from_utf16_lossy(&d.Description[..end])
+                })
+                .unwrap_or_default();
+            jaxe_core::brand::stage(jaxe_core::brand::Stage::Gpu, name.trim());
+            Some(host)
+        }
         Err(e) => {
             tracing::warn!(error = %e, "no host D3D12 device; command lists will not run");
             None
@@ -1736,9 +1749,9 @@ fn log_d3d12_runtime(device: &ID3D12Device) {
             core = %core,
             binding_tier = tier,
             sm66,
-            "D3D12: the system's runtime, not the D3D12 folder beside jaxe.exe: on Windows 10 the title's root \
+            "D3D12: the system's runtime, not the D3D12 folder beside asap.exe: on Windows 10 the title's root \
              signatures are refused (flags 0xc00) and nothing draws. Keep the D3D12 folder from the release zip \
-             next to jaxe.exe, and use Windows 10 1909 (build 18363.1350) or newer"
+             next to asap.exe, and use Windows 10 1909 (build 18363.1350) or newer"
         );
     }
 }

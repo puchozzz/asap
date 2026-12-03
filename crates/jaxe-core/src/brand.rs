@@ -41,6 +41,56 @@ pub unsafe fn adopt_asap_env() {
     }
 }
 
+/// The startup stages the launcher's loading screen shows, in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// Reading and preparing the title's executable.
+    Preparing = 1,
+    /// The title's image is mapped and its imports are bound.
+    Loaded = 2,
+    /// The D3D12 device is made.
+    Gpu = 3,
+    /// Title code runs.
+    Running = 4,
+    /// The first frame was presented.
+    FirstFrame = 5,
+}
+
+/// The number of stages (for a progress fraction).
+pub const STAGES: u8 = 5;
+
+impl Stage {
+    pub fn label(self) -> &'static str {
+        match self {
+            Stage::Preparing => "Preparing the title",
+            Stage::Loaded => "Title loaded",
+            Stage::Gpu => "GPU ready",
+            Stage::Running => "Starting the title",
+            Stage::FirstFrame => "First frame",
+        }
+    }
+}
+
+/// The line [`stage`] writes: `<n>/<STAGES> <label>[: <detail>]`.
+pub fn stage_line(stage: Stage, detail: &str) -> String {
+    let n = stage as u8;
+    if detail.is_empty() {
+        format!("{n}/{STAGES} {}", stage.label())
+    } else {
+        format!("{n}/{STAGES} {}: {detail}", stage.label())
+    }
+}
+
+/// Tells the launcher's loading screen that startup reached `stage`: the
+/// file `JAXE_STATUS_FILE` (`ASAP_STATUS_FILE`) is rewritten with
+/// [`stage_line`]. Nothing without the variable; a failed write is ignored
+/// (the screen then waits for the window instead).
+pub fn stage(stage: Stage, detail: &str) {
+    if let Some(path) = std::env::var_os("JAXE_STATUS_FILE").filter(|p| !p.is_empty()) {
+        let _ = std::fs::write(path, stage_line(stage, detail));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -52,6 +102,13 @@ mod tests {
         assert_eq!(base_name("ASAP_"), None);
         assert_eq!(base_name("JAXE_PANEL"), None);
         assert_eq!(base_name("PATH"), None);
+    }
+
+    #[test]
+    fn stages_are_numbered_in_order() {
+        assert_eq!(stage_line(Stage::Preparing, ""), "1/5 Preparing the title");
+        assert_eq!(stage_line(Stage::Gpu, "AMD Radeon RX 6800 XT"), "3/5 GPU ready: AMD Radeon RX 6800 XT");
+        assert_eq!(Stage::FirstFrame as u8, STAGES);
     }
 
     #[test]

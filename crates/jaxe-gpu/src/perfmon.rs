@@ -93,6 +93,9 @@ fn start_log(path: std::path::PathBuf) -> Option<std::sync::mpsc::Sender<(f64, f
 /// generation has inserted since the start.
 pub fn presented_at(now: Instant, generated_total: u64) {
     let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        jaxe_core::brand::stage(jaxe_core::brand::Stage::FirstFrame, "");
+    }
     let state = guard.get_or_insert_with(|| State {
         last: None,
         frames: VecDeque::with_capacity(MOST),

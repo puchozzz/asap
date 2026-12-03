@@ -138,7 +138,9 @@ pub fn run(
             state.0.push(ms);
             state.1 += usize::from(!there);
             let count = state.0.len();
-            if count.is_multiple_of(1000) {
+            // Often enough for the launcher's loading screen to show progress
+            // (every 2 %, at least every 10 and at most every 1,000).
+            if count.is_multiple_of((all.len() / 50).clamp(10, 1000)) || count == all.len() {
                 println!("{count} of {}, {:.0} s", all.len(), began.elapsed().as_secs_f64());
             }
             drop(state);
