@@ -352,7 +352,7 @@ pub(crate) fn default_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     let all: Vec<PathBuf> = cfg.game_dir.into_iter().chain(cfg.test_titles).collect();
     anyhow::ensure!(
         !all.is_empty(),
-        "no paths given and none configured (see jaxe.example.toml)"
+        "no paths given and none configured (see asap.example.toml)"
     );
     Ok(all)
 }

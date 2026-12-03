@@ -1,7 +1,9 @@
-# Copy to `jaxe.toml` (git-ignored) and point it at YOUR files.
+# ASAP configuration example. Copy to `asap.toml` (git-ignored) and point it at YOUR files.
+# (An existing `jaxe.toml` is still read when there is no asap.toml.)
+# The launcher (ASAP Launcher.cmd) sets all of this for you; this file is for the command line.
 # Every path must be OUTSIDE the repository; the tools refuse otherwise.
-# Environment variables (shown below) take precedence over this file.
-# JAXE_CONFIG selects a different config file.
+# Environment variables (shown below; ASAP_* or JAXE_*) take precedence over this file.
+# ASAP_CONFIG (JAXE_CONFIG) selects a different config file.
 
 [paths]
 # Your own dump of the title.     env: JAXE_GAME_DIR
@@ -10,11 +12,11 @@ game_dir = 'D:\jaxe-data\game'
 # PC FSR 4.1.2 upscaler for -Fsr4K.   env: JAXE_FIDELITYFX_DIR
 # fidelityfx_dir = 'D:\jaxe-data\fidelityfx-4.1.2'
 
-# Derived data. Default: %LOCALAPPDATA%\jaxe\cache.   env: JAXE_CACHE_DIR
+# Derived data. Default: %LOCALAPPDATA%\asap\cache.   env: JAXE_CACHE_DIR
 # cache_dir = 'D:\jaxe-data\cache'
 
 # What titles save (persistent local storage), kept apart from the cache.
-# Default: %LOCALAPPDATA%\jaxe\data.   env: JAXE_DATA_DIR
+# Default: %LOCALAPPDATA%\asap\data.   env: JAXE_DATA_DIR
 # data_dir = 'D:\jaxe-data\data'
 
 # Other Xbox Series titles used to test platform-level code.

@@ -745,6 +745,7 @@ function Show-Loading($s, $hw, $tier) {
     $script:Ld = @{ Phase = ''; Detail = ''; Kind = ''; Proc = $null; Out = ''; Err = ''; Tick = 0; Done = 0.0
                     Steps = $steps; Settings = $s; Tier = $tier; Stamp = (Get-Date -Format 'yyyyMMdd-HHmmss') }
     $sp = New-Object Windows.Forms.Form -Property @{ FormBorderStyle = 'None'; StartPosition = 'CenterScreen'; Size = '560,300'; BackColor = [Drawing.Color]::FromArgb(10, 12, 16); ShowInTaskbar = $true; Text = 'ASAP' }
+    if ($AsapIcon) { $sp.Icon = $AsapIcon }
     $sp.GetType().GetProperty('DoubleBuffered', [Reflection.BindingFlags]'Instance, NonPublic').SetValue($sp, $true, $null)
     $sp.Add_Paint({ param($o, $e) Paint-Loading $e.Graphics $o.ClientSize.Width $o.ClientSize.Height })
     # Drag the borderless window.
@@ -812,6 +813,9 @@ $f = New-Object Windows.Forms.Form -Property @{
     Text = "ASAP $AsapVersion"; ClientSize = '900,610'; StartPosition = 'CenterScreen'; FormBorderStyle = 'FixedSingle'
     MaximizeBox = $false; BackColor = $Bg; ForeColor = $Text; Font = $UiFont
 }
+# ASAP's icon, from asap.exe's own resources (none in an older jaxe.exe: the default icon stays).
+$AsapIcon = try { [Drawing.Icon]::ExtractAssociatedIcon($Exe) } catch { $null }
+if ($AsapIcon) { $f.Icon = $AsapIcon }
 # Dark title bar on Windows 10 20H1+ / 11 (attribute 20); ignored elsewhere.
 $f.Add_HandleCreated({ $one = 1; [void][asapLauncher.Ui]::DwmSetWindowAttribute($f.Handle, 20, [ref]$one, 4) })
 

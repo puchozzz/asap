@@ -2,7 +2,7 @@
 //!
 //! Resolution order for each value: environment variable, then the config
 //! file (`JAXE_CONFIG`, else `./jaxe.toml`), then the default.
-//! See `jaxe.example.toml` at the repository root.
+//! See `asap.example.toml` at the repository root.
 
 use std::path::{Path, PathBuf};
 
@@ -118,7 +118,7 @@ impl Config {
     pub fn require_game_dir(&self) -> Result<&Path> {
         self.game_dir.as_deref().context(
             "no game directory configured: set ASAP_GAME_DIR (or JAXE_GAME_DIR), pick it in \
-             the ASAP launcher, or set [paths].game_dir in asap.toml (see jaxe.example.toml)",
+             the ASAP launcher, or set [paths].game_dir in asap.toml (see asap.example.toml)",
         )
     }
 
@@ -242,7 +242,7 @@ mod tests {
 
     #[test]
     fn example_config_parses() {
-        let text = include_str!("../../../jaxe.example.toml");
+        let text = include_str!("../../../asap.example.toml");
         let parsed: FileConfig = toml::from_str(text).unwrap();
         assert!(parsed.paths.game_dir.is_some());
     }

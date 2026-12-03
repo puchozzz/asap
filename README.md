@@ -20,7 +20,8 @@ setting are kept; see [Credits](#credits).
 | Measurement | Native, generated and output frame rates are measured apart; 1% / 0.1% lows; optional per-frame CSV (`ASAP_FRAMETIME_LOG`). |
 | Overlay | **ASAP Performance Monitor** on F3: compact → detailed → hidden. |
 | Launcher | `ASAP Launcher.cmd`: dark theme, profiles, FSR and Frame Generation set independently, FPS limit, overlay, diagnostics and logs, benchmark. |
-| Identity | `asap.exe`, `ASAP_*` settings, window titles, logs, docs. |
+| Identity | `asap.exe` with its own icon and version information, `ASAP_*` settings, window titles, logs, docs. |
+| Releases | GitHub Actions builds, tests and packages `ASAP-v0.1.0-Windows-x64-AMD.zip` (+ SHA-256) on Windows x64. |
 
 ## Recommended hardware (reference machine)
 
@@ -43,7 +44,8 @@ set, the `ASAP_` value wins. Older presets keep working unchanged.
 | `ASAP_PANEL_POS` | `top-left`, `top-right` (default), `bottom-left`, `bottom-right`. |
 | `ASAP_FRAMETIME_LOG` | Path of a CSV with one line per native frame. |
 | `ASAP_INDIRECT_BUDGET_LOG2` | Per-list indirect work budget (20..30; default 29 on AMD, 27 elsewhere). |
-| `ASAP_CONFIG` | A config file other than `asap.toml` (then `jaxe.toml`). |
+| `ASAP_CONFIG` | A config file other than `asap.toml` (then `jaxe.toml`); see `asap.example.toml`. |
+| `ASAP_STATUS_FILE` | File where `asap.exe` writes its startup stage (the launcher's loading screen reads it). |
 
 ## Building
 
@@ -57,14 +59,43 @@ cargo xtask agility
 cargo build --release -p jaxe
 ```
 
-The executable is `target\release\asap.exe`. Copy it beside the files in
-`release\` (`ASAP Launcher.cmd`, `asap.ps1`).
+The executable is `target\release\asap.exe` (with ASAP's icon and version
+information when the Windows SDK's `rc.exe` is found; `RC=<path>` picks another
+resource compiler). To make the same package as a release:
+
+```bash
+powershell -NoProfile -ExecutionPolicy Bypass -File release\package.ps1
+```
+
+It writes `dist\ASAP-v<version>-Windows-x64-AMD.zip` and its `.sha256`.
+
+### Continuous integration and releases
+
+* `.github/workflows/ci.yml`: clippy and tests on Windows for pull requests.
+* `.github/workflows/release.yml`: on a `v*` tag (or run by hand), Windows x64
+  release build, asset policy, clippy, tests (including the loader's homebrew
+  probe title), smoke checks of `asap.exe` and the launcher script, the ZIP and
+  its SHA-256; for a tag, a GitHub **pre-release** with
+  `docs/release-notes-v<version>.md` as its notes.
+
+To publish a version: set `version` in `Cargo.toml`, add its
+`docs/release-notes-v<version>.md` and `CHANGELOG.md` entry, then push the tag:
+
+```bash
+git tag v0.1.0
+```
+
+```bash
+git push origin v0.1.0
+```
 
 ## Verifying on your machine
 
 See [docs/asap-testing.md](docs/asap-testing.md): what to run on the
 RX 6800 XT, what to look at in the logs, and how to compare frame times
 before and after with the launcher's benchmark.
+
+See also [CHANGELOG.md](CHANGELOG.md).
 
 ## Credits
 
