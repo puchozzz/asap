@@ -17,7 +17,7 @@ la rama AMD de JAXE (GPL-3.0-or-later).
 ## Descarga
 
 - `ASAP-v0.1.0-Windows-x64-AMD.zip`. Contiene:
-  - `asap.exe` y el runtime D3D12 Agility (redistribuible de Microsoft);
+  - `asap.exe`, `asap-diag.exe` (build instrumentada) y el runtime D3D12 Agility (redistribuible de Microsoft);
   - el launcher (con presets integrados), la configuración de ejemplo;
   - README, CHANGELOG, LICENSE, documentación y `SHA256SUMS.txt` de cada
     archivo.
@@ -42,6 +42,15 @@ de referencia: Ryzen 9 7900X, RX 6800 XT y 32 GB de RAM.
 
 ## Novedades
 
+- **Texturas originales.** JAXE limitaba toda textura a 1024 px; ASAP
+  mantiene el tamaño del juego mientras la VRAM tenga lugar (Auto en placas
+  de 16 GB con calidad Alta).
+- **Corregido un cuelgue del pool de texturas**, que ocurría con la VRAM
+  llena.
+- **`asap-diag.exe` y la página *Diagnóstico GPU*.** Miden en tu placa
+  dónde va el tiempo de GPU (juego frente a ASAP) y permiten aislar con
+  pruebas A/B la causa de los autos negros, los reflejos y la iluminación.
+  Ver la sección 9 de `docs/asap-audit.md`.
 - **Parpadeo de vegetación.**
   - **Causa:** el presupuesto indirecto por lista de comandos vaciaba los
     últimos dibujos de la lista.

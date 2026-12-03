@@ -86,6 +86,33 @@ AMD de JAXE (GPL-3.0-or-later).
 - **Release**: `SHA256SUMS.txt`, tanto del ZIP como de cada archivo dentro
   de él.
 
+- **Texturas originales** (`ASAP_TEXTURE_MAX=full`, *Gráficos → Texturas*).
+  - JAXE limitaba toda textura a 1024 px, incluso en placas de 16 GB con
+    memoria libre.
+  - ASAP usa el tamaño del juego mientras la VRAM esté por debajo del 95 %,
+    y por encima vuelve a los topes de 512 o 256 px.
+  - Es el modo por defecto (Auto) en placas de 16 GB con calidad Alta.
+  - Falta medir el uso de VRAM en una RX 6800 XT.
+- **Build de diagnóstico `asap-diag.exe`** y página *Diagnóstico GPU*.
+  - Mide el tiempo de GPU por lista y pipeline, separando el trabajo del
+    juego del que agrega ASAP.
+  - DRED, capturas PNG, perfil de CPU y memoria, y draws descartadas por
+    motivo.
+  - Conmutadores A/B para aislar la causa de los reflejos, la iluminación
+    y el ray tracing.
+  - El informe técnico recoge todo esto.
+- **Auditoría RDNA 2** (sección 9 de `docs/asap-audit.md`), con lo que
+  muestra el código sobre:
+  - autos negros, reflejos e iluminación;
+  - el 99 % de GPU a 540p;
+  - el 91 % de RAM.
+
+### Corregido (además)
+- **Cuelgue del pool de texturas.** El pool volvía a tomar su propio lock
+  cuando el driver rechazaba una textura, lo que pasa justo con la VRAM
+  llena. Con el registro de recursos activo, la prueba de diagnóstico de
+  la CI se colgaba siempre.
+
 ### Cambiado
 - **Límite de FPS**: 30, 40, 45, 60 y Sin límite.
   - 60 es lo que JAXE llamaba "Uncapped (unstable)", un intervalo de

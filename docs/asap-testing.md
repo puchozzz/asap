@@ -33,7 +33,17 @@ powershell -NoProfile -Command "$e=$null; [void][System.Management.Automation.La
 powershell -NoProfile -ExecutionPolicy Bypass -File release\asap.ps1 -SelfTest
 ```
 
-## 2. Vegetation flicker (the main fix)
+## 2. Texture detail (new in ASAP)
+
+JAXE capped every streamed texture at 1024 px. With *Gráficos → Texturas →
+Auto* (or *Original*) on a 16 GB card at High quality, ASAP keeps the
+title's sizes while VRAM is below 95 % of its budget.
+* Compare close-up road, building and car textures with *1024*.
+* Watch VRAM in the overlay (detailed mode, *of which* tex).
+* If VRAM reaches the 95 % step often, or textures go black, report it with
+  the benchmark.
+
+## 2b. Vegetation flicker (the main fix)
 
 1. Start with **ASAP Launcher.cmd**, preset **ASAP RDNA 2** (or **ASAP Balanced**), overlay on,
    mode **Detallado**.
@@ -99,7 +109,35 @@ and `logs\telemetry-*.jsonl` (one JSON line a second).
 * Kill `asap.exe` from Task Manager during start-up: the launcher reports it
   and offers to open the log.
 
-## 7. What to send back
+## 7. Graphics and GPU-time diagnosis (launcher → Diagnóstico GPU)
+
+The ZIP also has `asap-diag.exe`, the same code built with the
+diagnostics feature. It is slower: do not use it for benchmarks.
+
+1. **Where the GPU time goes (the 99 % at 540p).**
+   * Tick *Tiempo de GPU por lista y pipeline* and *Draws descartadas por
+     motivo*, start the session, drive for 2–3 minutes and close the game.
+   * Then generate the technical report. Its *GPU time and diagnostics*
+     section has:
+     * *the card's time by list*: the title's commands vs ASAP's own work
+       (preludes, steps, compares of copies);
+     * the heaviest pipelines;
+     * the slow lists with their slowest commands.
+2. **Black car bodies and reflections.**
+   * Tick *Capturas PNG de cuadros*. Run once as is, then once with
+     *Reflejos sin rayos* at 4×, then once with no cap, at the same place
+     and time of day.
+   * Compare the PNGs in `logs\capture-*`.
+   * The bodies come back with a looser cap: the cap is the cause.
+   * They stay black with no cap: the title's own reflection is (send the
+     report).
+3. **Indirect light.** Same method with *Iluminación indirecta sustituta*,
+   and with *Ray tracing (estructuras) → Software*. The RT run also shows
+   its cost in the GPU-time section.
+4. **Memory.** *Perfil de CPU, hilos y memoria* writes RAM by category to
+   the log, and the report includes it.
+
+## 8. What to send back
 
 `Diagnóstico → Copiar informe del sistema` (copies hardware, driver,
 FidelityFX DLLs, settings and the last session's numbers) plus the
