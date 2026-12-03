@@ -3,12 +3,12 @@
 # loading screen with the real startup progress, runs the game.
 # Settings live in asap.ini beside this file (jaxe.ini is carried over once); every run writes
 # logs\run-<time>.log, logs\settings-<time>.txt and logs\frametimes-<time>.csv.
-param([switch]$NoGui, [switch]$Warm, [switch]$SelfTest)
+param([switch]$NoGui, [switch]$Warm, [switch]$SelfTest, [switch]$UiTest)
 $ErrorActionPreference = 'Stop'
 # The .cmd starts PowerShell in a visible console with -NoExit, so that if anything fails before the
 # window opens the error stays on screen. Once this script runs, hide that console.
 Add-Type -Namespace asapLauncher -Name Con -MemberDefinition '[DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow(); [DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int c);'
-if (-not $NoGui -and -not $Warm -and -not $SelfTest) { [void][asapLauncher.Con]::ShowWindow([asapLauncher.Con]::GetConsoleWindow(), 0) }
+if (-not $NoGui -and -not $Warm -and -not $SelfTest -and -not $UiTest) { [void][asapLauncher.Con]::ShowWindow([asapLauncher.Con]::GetConsoleWindow(), 0) }
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $Root = $PSScriptRoot
 $Exe = Join-Path $Root 'asap.exe'
@@ -960,7 +960,7 @@ function Paint-Loading($g, $w, $h) {
     }
     $g.DrawString("v$AsapVersion", (New-Object Drawing.Font('Segoe UI', 8)), (New-Object Drawing.SolidBrush $Faint), $w - 180, $h - 22)
 }
-function Show-Loading($s, $hw, $tier) {
+function Show-Loading($s, $hw, $tier, [switch]$DryRun) {
     $steps = New-Object Collections.Generic.List[object]
     $jobs = [math]::Max(2, [int]($hw.Threads * 2 / 3))
     if ($s.Precompile -ne 'Off') {
@@ -978,7 +978,7 @@ function Show-Loading($s, $hw, $tier) {
     $sp.GetType().GetProperty('DoubleBuffered', [Reflection.BindingFlags]'Instance, NonPublic').SetValue($sp, $true, $null)
     $sp.Add_Paint({ param($o, $e) Paint-Loading $e.Graphics $o.ClientSize.Width $o.ClientSize.Height })
     $sp.Add_MouseDown({ if ($_.Button -eq 'Left') { [void][asapLauncher.Ui]::ReleaseCapture(); [void][asapLauncher.Ui]::SendMessage($script:LdForm.Handle, 0xA1, 2, 0) } })
-    $cancel = New-Object Windows.Forms.Label -Property @{ Text = 'Cancelar'; ForeColor = $Muted; AutoSize = $true; Location = '40,348'; Cursor = 'Hand' }
+    $cancel = New-Object Windows.Forms.Label -Property @{ Text = 'Cancelar'; ForeColor = $Muted; AutoSize = $true; Location = '40,348'; Cursor = [Windows.Forms.Cursors]::Hand }
     $cancel.Add_Click({
         $p = $script:Ld.Proc
         if ($p -and -not $p.HasExited) { try { $p.Kill() } catch { } }
@@ -988,21 +988,22 @@ function Show-Loading($s, $hw, $tier) {
     $sp.Controls.Add($cancel)
     $script:LdTimer = New-Object Windows.Forms.Timer -Property @{ Interval = 100 }
     $script:LdTimer.Add_Tick({ Update-Loading })
-    $sp.Add_Shown({ Step-Loading; $script:LdTimer.Start() })
+    if (-not $DryRun) { $sp.Add_Shown({ Step-Loading; $script:LdTimer.Start() }) }
     $sp.Add_FormClosed({ $script:LdTimer.Stop(); $script:LdTimer.Dispose(); if ($script:Bench) { $script:Bench.Made = $script:Ld.Made } })
     $script:LdForm = $sp
     # The main window is a modal dialog: hiding it would end it, so it is minimized while the game starts.
+    if ($DryRun) { return $sp }
     $f.WindowState = 'Minimized'
     $sp.Show()
 }
 # The game ended with an error (or before its first frame): what happened, the log's last errors, and a way out.
-function Show-CrashDialog($code, $early) {
+function Show-CrashDialog($code, $early, [switch]$DryRun) {
     $log = $script:RunFiles.JAXE_LOG_FILE
     $tail = if ($log -and (Test-Path -LiteralPath $log)) {
         @((Read-Shared $log) -split "`r?`n" | Where-Object { $_ -match '\b(WARN|ERROR)\b|panic|error' } | Select-Object -Last 40) -join "`r`n"
     } else { '(sin log)' }
     $crash = "$Root\logs\crash-$($script:RunStamp).txt"
-    @("ASAP $AsapVersion - el juego terminó con código $code$(if ($early) { ' antes del primer cuadro' })", "Log: $log", '', $tail) | Set-Content -LiteralPath $crash -Encoding UTF8
+    if (-not $DryRun) { @("ASAP $AsapVersion - el juego terminó con código $code$(if ($early) { ' antes del primer cuadro' })", "Log: $log", '', $tail) | Set-Content -LiteralPath $crash -Encoding UTF8 }
     $d = New-Object Windows.Forms.Form -Property @{ Text = 'ASAP - error'; Size = '760,520'; StartPosition = 'CenterScreen'; BackColor = $Bg; ForeColor = $Cream; Font = $UiFont; FormBorderStyle = 'FixedDialog'; MaximizeBox = $false }
     $head = New-Object Windows.Forms.Label -Property @{ Text = "El juego se cerró$(if ($early) { ' durante el inicio' }) (código $code).`r`nAbajo, los últimos avisos y errores del log. Guardado en logs\$([IO.Path]::GetFileName($crash))."; Location = '16,12'; Size = '720,44'; ForeColor = $Cream }
     $box = New-Object Windows.Forms.TextBox -Property @{ Multiline = $true; ReadOnly = $true; ScrollBars = 'Both'; WordWrap = $false; Location = '16,60'; Size = '712,340'; BackColor = $Card; ForeColor = $Cream; Font = New-Object Drawing.Font('Consolas', 8.5); Text = $tail }
@@ -1015,6 +1016,7 @@ function Show-CrashDialog($code, $early) {
         $bt = New-Object Windows.Forms.Button -Property @{ Text = $b[0]; Location = "$x,416"; Size = '170,34'; FlatStyle = 'Flat'; BackColor = $Card; ForeColor = $Cream }
         $bt.FlatAppearance.BorderColor = $Line; $bt.Add_Click($b[1]); $d.Controls.Add($bt); $x += 178
     }
+    if ($DryRun) { return $d }
     [void]$d.ShowDialog()
 }
 
@@ -1153,7 +1155,7 @@ function New-Page($name) {
     $p = New-Object Windows.Forms.Panel -Property @{ Location = '0,0'; Size = $content.Size; BackColor = $Bg; Visible = $false; AutoScroll = $true }
     $h = New-Object Windows.Forms.Label -Property @{ Text = $name; Font = New-Object Drawing.Font('Segoe UI Semibold', 15); ForeColor = $Cream; Location = '0,0'; AutoSize = $true }
     $p.Controls.Add($h); $content.Controls.Add($p); $pages[$name] = $p
-    $b = New-Object Windows.Forms.Button -Property @{ Text = "   $name"; TextAlign = 'MiddleLeft'; FlatStyle = 'Flat'; Size = '186,32'; Location = "7,$(92 + 35 * ($pages.Count - 1))"; BackColor = $Side; ForeColor = $Cream; Cursor = 'Hand' }
+    $b = New-Object Windows.Forms.Button -Property @{ Text = "   $name"; TextAlign = 'MiddleLeft'; FlatStyle = 'Flat'; Size = '186,32'; Location = "7,$(92 + 35 * ($pages.Count - 1))"; BackColor = $Side; ForeColor = $Cream; Cursor = [Windows.Forms.Cursors]::Hand }
     $b.FlatAppearance.BorderSize = 0; $b.FlatAppearance.MouseOverBackColor = $Card
     $b.Tag = $name; $b.Add_Click({ Select-Page $this.Tag }); $side.Controls.Add($b); $navs[$name] = $b
     $p
@@ -1226,7 +1228,7 @@ function New-Note($page, [ref]$y, $text, $height = 40, $color = $Muted) {
     $page.Controls.Add($n); $y.Value += $height + 6; $n
 }
 function New-Button($page, $x, $y, $text, $action, $w = 220, $accent = $false) {
-    $b = New-Object Windows.Forms.Button -Property @{ Text = $text; Location = "$x,$y"; Size = "$w,32"; FlatStyle = 'Flat'; BackColor = $(if ($accent) { $Accent } else { $Card }); ForeColor = $(if ($accent) { $Bg } else { $Cream }); Cursor = 'Hand' }
+    $b = New-Object Windows.Forms.Button -Property @{ Text = $text; Location = "$x,$y"; Size = "$w,32"; FlatStyle = 'Flat'; BackColor = $(if ($accent) { $Accent } else { $Card }); ForeColor = $(if ($accent) { $Bg } else { $Cream }); Cursor = [Windows.Forms.Cursors]::Hand }
     $b.FlatAppearance.BorderColor = $(if ($accent) { $Accent } else { $Line }); $b.FlatAppearance.MouseOverBackColor = $(if ($accent) { $Dusk } else { $Line })
     $b.Add_Click($action); $page.Controls.Add($b); $b
 }
@@ -1499,7 +1501,7 @@ New-Button $pg 0 $y 'Volver a detectar' { $hw.Caps = Get-D3D12Caps $hw; Show-Msg
 # --- bottom bar: summary + play ---
 $bar = New-Object Windows.Forms.Panel -Property @{ Location = '220,560'; Size = '764,66'; BackColor = $Bg }
 $sum = New-Object Windows.Forms.Label -Property @{ Location = '0,4'; Size = '520,58'; ForeColor = $Muted }
-$play = New-Object Windows.Forms.Button -Property @{ Text = 'JUGAR'; Location = '544,6'; Size = '220,54'; FlatStyle = 'Flat'; BackColor = $Accent; ForeColor = $Bg; Cursor = 'Hand'; Font = New-Object Drawing.Font('Segoe UI Semibold', 14) }
+$play = New-Object Windows.Forms.Button -Property @{ Text = 'JUGAR'; Location = '544,6'; Size = '220,54'; FlatStyle = 'Flat'; BackColor = $Accent; ForeColor = $Bg; Cursor = [Windows.Forms.Cursors]::Hand; Font = New-Object Drawing.Font('Segoe UI Semibold', 14) }
 $play.FlatAppearance.BorderSize = 0; $play.FlatAppearance.MouseOverBackColor = $Dusk
 $bar.Controls.AddRange(@($sum, $play)); $f.Controls.Add($bar)
 $side.Controls.Add((New-Object Windows.Forms.Label -Property @{ Text = "v$AsapVersion`r`nBasado en JAXE (GPL-3.0)"; Location = '16,596'; Size = '180,36'; ForeColor = $Faint; Font = New-Object Drawing.Font('Segoe UI', 7.5) }))
@@ -1592,11 +1594,31 @@ $work = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
 if ($f.Height -gt $work.Height) { $f.AutoScroll = $true; $f.Height = $work.Height }
 $f.StartPosition = 'Manual'
 $f.Location = New-Object Drawing.Point(($work.X + [math]::Max(0, ($work.Width - $f.Width) / 2)), ($work.Y + [math]::Max(0, ($work.Height - $f.Height) / 2)))
+# `asap.ps1 -UiTest` (CI, Windows PowerShell 5.1): everything above has built the real window and all its
+# controls; here every page is shown, every preset applied, the main window, the loading screen and the
+# error dialog are shown and painted, then closed. Any error ends in the catch below with exit 1.
+if ($UiTest) {
+    foreach ($k in @($pages.Keys)) { Select-Page $k; "ok   page $k" }
+    foreach ($k in @($Presets.Keys)) { Apply-Preset $k; "ok   preset $k" }
+    foreach ($i in 0..($plist.Items.Count - 1)) { $plist.SelectedIndex = $i }
+    $presetBox.SelectedItem = 'ASAP Custom'; Fill-Benchmarks; Show-Tier
+    $f.Show(); $f.Refresh(); [Windows.Forms.Application]::DoEvents()
+    "ok   main window shown ($($f.ClientSize.Width)x$($f.ClientSize.Height), $($boxes.Count) settings)"
+    $ld = Show-Loading $s $hw (Get-Tier $hw $s $true) -DryRun
+    $ld.Show(); $ld.Refresh(); [Windows.Forms.Application]::DoEvents(); $ld.Close()
+    'ok   loading screen shown and painted'
+    $cd = Show-CrashDialog 1 $true -DryRun
+    $cd.Show(); $cd.Refresh(); [Windows.Forms.Application]::DoEvents(); $cd.Close()
+    'ok   error dialog shown'
+    $f.Close()
+    'ui test passed'
+    [Environment]::Exit(0)
+}
 [void]$f.ShowDialog()
 [Environment]::Exit(0)   # also ends the -NoExit console the .cmd opened
 } catch {
     # Without a window (-SelfTest in CI) an error is printed and fails the run; a dialog would wait forever.
-    if ($SelfTest) { "FAIL (error) $($_.Exception.Message)`r`n$($_.InvocationInfo.PositionMessage)"; [Environment]::Exit(1) }
+    if ($SelfTest -or $UiTest) { "FAIL (error) $($_.Exception.Message)`r`n$($_.InvocationInfo.PositionMessage)"; [Environment]::Exit(1) }
     [void][Windows.Forms.MessageBox]::Show("El launcher encontró un error:`n`n$($_.Exception.Message)`n`n$($_.InvocationInfo.PositionMessage)", 'ASAP', 'OK', 'Error')
     [Environment]::Exit(1)
 }

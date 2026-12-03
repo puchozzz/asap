@@ -63,7 +63,7 @@ jobs:
       - run: cargo test --workspace --all-features --locked --no-fail-fast -- --test-threads=1
 
   launcher:
-    name: Launcher (parse + self test)
+    name: Launcher (parse, self test, UI test)
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -83,6 +83,11 @@ jobs:
       # The launcher's logic without its window: presets, frame rate and frame generation rules, analysis.
       - name: Launcher self test (Windows PowerShell 5.1)
         run: powershell -NoProfile -ExecutionPolicy Bypass -File release\asap.ps1 -SelfTest
+      # The real window: every control, page, preset, the loading screen and the error dialog built,
+      # shown and painted (an invalid property value fails here, as it would on the player's PC).
+      - name: Launcher UI test (Windows PowerShell 5.1)
+        timeout-minutes: 5
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File release\asap.ps1 -UiTest
 
   check:
     needs: [clippy, test-default, test-diagnostics, launcher]
