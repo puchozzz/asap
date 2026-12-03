@@ -1,10 +1,12 @@
-//! Shared plumbing for every jaxe crate and tool.
+//! Shared plumbing for every ASAP (jaxe-based) crate and tool.
 //!
+//! * [`brand`]: ASAP's names and the `ASAP_*` settings.
 //! * [`config`]: where the user's files live (never inside the repository).
 //! * [`policy`]: the runtime half of rule #1, refusing to write
 //!   game-derived data into the source tree.
 //! * [`logging`]: one tracing setup for all binaries.
 
+pub mod brand;
 pub mod config;
 pub mod logging;
 pub mod policy;

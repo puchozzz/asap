@@ -99,7 +99,7 @@ fn reports_malformed_environment_in_both_translate_modes() {
 
     for args in [&[][..], &["--warm", "all"]] {
         for invalid in &invalid_values {
-            let output = Command::new(env!("CARGO_BIN_EXE_jaxe"))
+            let output = Command::new(env!("CARGO_BIN_EXE_asap"))
                 .arg("translate")
                 .args(args)
                 .arg(&input)

@@ -1,4 +1,4 @@
-//! `jaxe`: the command-line front end.
+//! `asap`: ASAP's command-line front end (built from the `jaxe` crate).
 //!
 //! Every command reads the user's own files and writes only to stdout or to
 //! the user's cache directory (outside the repository).
@@ -22,9 +22,10 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 #[derive(Parser)]
 #[command(
-    name = "jaxe",
-    version,
-    about = "Run an Xbox Series title natively on Windows"
+    name = "asap",
+    version = concat!(env!("CARGO_PKG_VERSION"), " AMD Experimental"),
+    about = "ASAP — AMD First. Made in Argentina. Runs an Xbox Series title natively on Windows (based on JAXE).",
+    after_help = "Every setting can be given as ASAP_<NAME> or, as before, JAXE_<NAME>."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -217,6 +218,8 @@ fn adopt_legacy_settings() {
 }
 
 fn main() -> Result<()> {
+    // SAFETY: the very start of `main`, before any other thread exists.
+    unsafe { jaxe_core::brand::adopt_asap_env() };
     adopt_legacy_settings();
     jaxe_core::logging::init("info");
     // The audio recorder `run` starts for `JAXE_AUDIO_CAPTURE`.

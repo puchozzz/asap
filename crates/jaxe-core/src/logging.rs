@@ -126,7 +126,7 @@ impl Drop for QueuedWriter {
 fn queued_writer(mut inner: impl Write + Send + 'static) -> Option<SyncSender<Vec<u8>>> {
     let (send, recv) = sync_channel::<Vec<u8>>(QUEUE_LINES);
     std::thread::Builder::new()
-        .name("jaxe-log".into())
+        .name("asap-log".into())
         .spawn(move || {
             while let Ok(line) = recv.recv() {
                 let _ = inner.write_all(&line);

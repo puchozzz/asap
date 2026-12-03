@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::Command;
 
 fn warm(root: &Path, cache: &Path, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_jaxe"))
+    Command::new(env!("CARGO_BIN_EXE_asap"))
         .current_dir(root)
         .env_remove("JAXE_CONFIG")
         .env_remove("JAXE_WARM_BAD")
