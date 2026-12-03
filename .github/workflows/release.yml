@@ -62,6 +62,11 @@ jobs:
       - name: Release build
         run: cargo build --release --locked -p jaxe
 
+      # The instrumented build for the launcher's "Diagnóstico GPU" (GPU time per list and pipeline, DRED,
+      # frame captures, profiles): the same code with the diagnostics feature, shipped as asap-diag.exe.
+      - name: Diagnostics build
+        run: cargo build --profile diag --locked -p jaxe --features diagnostics
+
       - name: Smoke checks of asap.exe
         shell: pwsh
         run: |
@@ -71,6 +76,9 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $v -notmatch '${{ steps.version.outputs.version }}' -or $v -notmatch 'AMD Experimental') { throw "unexpected --version output" }
           & $exe --help | Out-Null
           if ($LASTEXITCODE -ne 0) { throw '--help failed' }
+          $d = & 'target\diag\asap.exe' --version
+          "asap-diag --version: $d"
+          if ($LASTEXITCODE -ne 0 -or $d -notmatch 'AMD Experimental') { throw 'the diagnostics build does not start' }
           $info = (Get-Item $exe).VersionInfo
           "ProductName=$($info.ProductName) FileVersion=$($info.FileVersion) Description=$($info.FileDescription)"
           if ($info.ProductName -ne 'ASAP') { throw 'asap.exe has no ASAP version resource' }

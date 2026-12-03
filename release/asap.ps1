@@ -486,7 +486,9 @@ function Use-RunFiles([bool]$on) {
 }
 function Start-AsapProcess($s, $tier) {
     Use-RunFiles $true
-    Start-Process -FilePath $Exe -WorkingDirectory $Root -PassThru -ArgumentList @('run', '--console', $tier.Console, "`"$(Join-Path $s.GameDir $GameExeName)`"", '--execute')
+    # A diagnostics session runs the instrumented build (asap-diag.exe) instead.
+    $run = if ($script:RunExe) { $script:RunExe } else { $Exe }
+    Start-Process -FilePath $run -WorkingDirectory $Root -PassThru -ArgumentList @('run', '--console', $tier.Console, "`"$(Join-Path $s.GameDir $GameExeName)`"", '--execute')
 }
 
 # Without the window (-NoGui): prepare shaders in a console, then start.
@@ -743,6 +745,13 @@ function New-TechReport($hw, $s) {
     }
     $log = Get-Newest 'run-*.log'
     if ($log) {
+        # Diagnostics sessions (asap-diag.exe): the card's time by list and by pipeline, slow lists and their
+        # slowest commands, device-removed data, dropped draws by reason, the CPU / memory profile.
+        $diagLines = @((Read-Shared $log.FullName) -split "`r?`n" | Where-Object { $_ -match "the card's time by|slow host list|slow list command|DRED|device removed|dropped by reason|PHASE2|memory in blocks|indirect records a frame ran empty" } | Select-Object -Last 400)
+        if ($diagLines) {
+            $parts.Add(''); $parts.Add("=== GPU time and diagnostics of $($log.Name) (last 400 lines) ===")
+            $diagLines | ForEach-Object { $parts.Add($_) }
+        }
         $parts.Add(''); $parts.Add("=== Warnings and errors of $($log.Name) (first 200) ===")
         (Read-Shared $log.FullName) -split "`r?`n" | Where-Object { $_ -match '\b(WARN|ERROR)\b' } | Select-Object -First 200 | ForEach-Object { $parts.Add($_) }
     }
@@ -1373,6 +1382,7 @@ New-Button $pg 0 $y 'Iniciar benchmark' {
     if (-not $t) { return }
     if ($s.FrametimeLog -eq 'Off') { $script:RunFiles.JAXE_FRAMETIME_LOG = "$Root\logs\frametimes-$($script:RunStamp).csv" }
     if ($s.Telemetry -eq 'Off') { $script:RunFiles.JAXE_TELEMETRY_LOG = "$Root\logs\telemetry-$($script:RunStamp).jsonl" }
+    $script:RunExe = $null
     $script:Bench = @{ Duration = [int]($benchDur.SelectedItem -replace '\D', ''); Warmup = [int]($benchWarm.SelectedItem -replace '\D', '')
                        Label = $benchLabel.Text.Trim(); Settings = $s; Tier = $t; Made = -1; Cache = '' }
     Show-Loading $s $hw $t
@@ -1416,6 +1426,56 @@ $xt = New-Object Windows.Forms.TextBox -Property @{ Text = $s.Extra; Location = 
 $tips.SetToolTip($xt, 'Pares ASAP_NOMBRE=valor (o JAXE_NOMBRE=valor) separados por ";". Pisan lo elegido en las otras secciones.')
 $pg.Controls.AddRange(@($xl, $xt))
 New-Note $pg ([ref]([int]($y + 158))) 'Los ajustes avanzados pisan a todos los demás: usalos sólo para pruebas.' 22 | Out-Null
+
+# --- Diagnóstico GPU ---
+$pg = New-Page 'Diagnóstico GPU'; $y = 44
+$DiagExe = Join-Path $Root 'asap-diag.exe'
+New-Note $pg ([ref]$y) ("Una sesión de diagnóstico corre la build instrumentada (asap-diag.exe) para encontrar la causa de un problema en tu PC: cuánto tarda la GPU en cada lista y en cada pipeline (separando el trabajo del juego del que agrega ASAP), datos de DRED si el driver se cae, capturas PNG de cuadros, el perfil de CPU y memoria y las draws descartadas por motivo. Es más lenta que la normal: los FPS de esta sesión no sirven como benchmark. Al cerrar el juego, generá el informe técnico." + $(if (-not (Test-Path -LiteralPath $DiagExe)) { "`r`nFalta asap-diag.exe en esta carpeta." } else { '' })) 74 $(if (Test-Path -LiteralPath $DiagExe) { $Muted } else { $Warn }) | Out-Null
+$diagChecks = [ordered]@{}
+$dx = 0; $dy = $y
+foreach ($o in @(@('timing', 'Tiempo de GPU por lista y pipeline', 'JAXE_GPU_TIMING=1; JAXE_D3D12_DRED=1'),
+                 @('dred', 'DRED (datos si el driver se cae)', 'JAXE_D3D12_DRED=1'),
+                 @('capture', 'Capturas PNG de cuadros', 'capture'),
+                 @('profile', 'Perfil de CPU, hilos y memoria', 'JAXE_PHASE2_PROFILE=1; JAXE_MEMORY_CATEGORIES=1'),
+                 @('drops', 'Draws descartadas por motivo', 'JAXE_DROP_LOG=1'),
+                 @('debug', 'Capa de depuración D3D12 (muy lenta)', 'JAXE_D3D12_DEBUG=1'))) {
+    $cb = New-Object Windows.Forms.CheckBox -Property @{ Text = $o[1]; Location = "$dx,$dy"; Size = '370,24'; ForeColor = $Cream; Checked = ($o[0] -in 'timing', 'drops') }
+    $cb.Tag = $o[2]; $pg.Controls.Add($cb); $diagChecks[$o[0]] = $cb
+    if ($dx -eq 0) { $dx = 380 } else { $dx = 0; $dy += 28 }
+}
+$y = $dy + 36
+New-Note $pg ([ref]$y) 'Aislar causas (A/B): cambiá uno solo, compará con la sesión normal y con capturas. No son arreglos: sirven para identificar qué etapa produce el error.' 36 | Out-Null
+function New-DiagRow($label, $items, $tip) {
+    $l = New-Object Windows.Forms.Label -Property @{ Text = $label; Location = "0,$($script:y + 4)"; Size = '300,24' }
+    $c = New-Object Windows.Forms.ComboBox -Property @{ DropDownStyle = 'DropDownList'; Location = "310,$script:y"; Size = '440,26'; BackColor = $Card; ForeColor = $Cream; FlatStyle = 'Flat' }
+    foreach ($i in $items) { [void]$c.Items.Add($i[0]) }
+    $c.Tag = $items; $c.SelectedIndex = 0; $tips.SetToolTip($c, $tip); $tips.SetToolTip($l, $tip)
+    $pg.Controls.AddRange(@($l, $c)); $script:y += 34
+    $c
+}
+$abReflect = New-DiagRow 'Reflejos sin rayos (tope)' @(@('Como siempre (1× la luz del lugar)', ''), @('2× la luz del lugar', 'JAXE_AMBIENT_REFLECT=2'), @('4× la luz del lugar', 'JAXE_AMBIENT_REFLECT=4'), @('Sin tope: el cielo del juego a pleno', 'JAXE_AMBIENT_REFLECT=0')) "Sin ray tracing, todo rayo de reflejo 'falla' y el juego pone la luz del cielo: reflejos encandilantes. ASAP (como JAXE) los limita a la luz del lugar. Si la pintura de los autos se ve negra, probá 2× / 4×: si mejora, el tope es la causa."
+$abAmbient = New-DiagRow 'Iluminación indirecta sustituta' @(@('Como siempre (0,75 de la estimación)', ''), @('Toda la estimación (1,0)', 'JAXE_AMBIENT=1'), @('Apagada: la salida del juego sin rayos', 'JAXE_AMBIENT=0')) 'Sin ray tracing la iluminación indirecta del juego queda negra en interiores; ASAP la reemplaza por una estimación de la escena. Apagarla muestra el problema original (para comparar).'
+$abRt = New-DiagRow 'Ray tracing (estructuras)' @(@('Como en Gráficos', ''), @('Software (construir BVH)', 'JAXE_BVH_BUILDER=1')) 'Con estructuras de ray tracing construidas por software, los rayos del juego encuentran geometría: reflejos e iluminación reales, a un costo de CPU/GPU a medir.'
+New-Button $pg 0 $y 'Iniciar sesión de diagnóstico' {
+    if (-not (Test-Path -LiteralPath $DiagExe)) { Show-Msg "Falta asap-diag.exe en $Root (viene en el ZIP de la versión)." 'OK' 'Warning' | Out-Null; return }
+    Read-Form; Save-Settings $s
+    $t = Initialize-Run $s $hw
+    if (-not $t) { return }
+    $pairs = New-Object Collections.Generic.List[string]
+    foreach ($cb in $diagChecks.Values) { if ($cb.Checked -and $cb.Tag -ne 'capture') { $pairs.Add($cb.Tag) } }
+    if ($diagChecks.capture.Checked) {
+        $cap = "$Root\logs\capture-$($script:RunStamp)"; New-Item -ItemType Directory -Force $cap | Out-Null
+        $pairs.Add("JAXE_CAPTURE=$cap; JAXE_CAPTURE_WORLD=1")
+    }
+    foreach ($c in $abReflect, $abAmbient, $abRt) { $v = $c.Tag[$c.SelectedIndex][1]; if ($v) { $pairs.Add($v) } }
+    foreach ($kv in (($pairs -join ';') -split ';')) { if ($kv.Trim() -match '^(\w+)=(.*)$') { Set-Item "env:$($Matches[1])" $Matches[2].Trim() } }
+    $env:JAXE_LOG = 'info'
+    @("diagnostics session: $($pairs -join '; ')") | Add-Content -LiteralPath "$Root\logs\settings-$($script:RunStamp).txt"
+    $script:RunExe = $DiagExe; $script:Bench = $null
+    Show-Loading $s $hw $t
+} 260 $true | Out-Null
+New-Button $pg 270 $y 'Generar informe técnico' { Read-Form; $r = New-TechReport $hw $s; Show-Msg "Informe guardado en`n$r`n`nIncluye el tiempo de GPU por lista y pipeline de la última sesión de diagnóstico." | Out-Null; Start-Process explorer.exe -ArgumentList "/select,`"$r`"" } 240 | Out-Null
+New-Button $pg 520 $y 'Abrir capturas' { $c = Get-ChildItem -LiteralPath "$Root\logs" -Directory -Filter 'capture-*' -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1; if ($c) { Start-Process $c.FullName } else { Show-Msg 'Todavía no hay capturas.' | Out-Null } } 230 | Out-Null
 
 # --- Sistema ---
 $pg = New-Page 'Sistema'; $y = 44
@@ -1473,6 +1533,7 @@ function Start-SafeMode {
     $safe = [ordered]@{}; foreach ($k in $s.Keys) { $safe[$k] = $s[$k] }
     foreach ($k in $Presets['ASAP Safe Mode'].Set.Keys) { $safe[$k] = $Presets['ASAP Safe Mode'].Set[$k] }
     $safe.Extra = ''; $safe.Profile = 'ASAP Safe Mode'
+    $script:RunExe = $null; $script:Bench = $null
     $t = Initialize-Run $safe $hw
     if ($t) { Show-Loading $safe $hw $t }
 }
@@ -1504,7 +1565,7 @@ $presetBox.SelectedItem = if ($Presets.Contains($s.Profile)) { $s.Profile } else
 $play.Add_Click({
     Read-Form; Save-Settings $s
     $t = Initialize-Run $s $hw
-    if ($t) { $script:Bench = $null; Show-Loading $s $hw $t }
+    if ($t) { $script:Bench = $null; $script:RunExe = $null; Show-Loading $s $hw $t }
 })
 # After the loading screen: the game's process is watched; an error exit is reported with its log, and a
 # benchmark is measured once the game is closed.
@@ -1513,7 +1574,7 @@ $watch.Add_Tick({
     $p = $script:GameProc
     if (-not $p -or $script:LdForm.Visible) { return }
     if (-not $p.HasExited) { return }
-    $script:GameProc = $null
+    $script:GameProc = $null; $script:RunExe = $null
     $code = $p.ExitCode
     $f.WindowState = 'Normal'; $f.Activate()
     if ($script:Bench) {

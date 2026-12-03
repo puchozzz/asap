@@ -25,6 +25,10 @@ if (Test-Path -LiteralPath $Zip) { Remove-Item -LiteralPath $Zip -Force }
 New-Item -ItemType Directory -Force $Stage, "$Stage\D3D12", "$Stage\fidelityfx", "$Stage\docs" | Out-Null
 
 Copy-Item -LiteralPath $exe -Destination $Stage
+# The diagnostics build (cargo build --profile diag -p jaxe --features diagnostics), when there is one: the
+# launcher's "Diagnóstico GPU" runs it (GPU time per list and pipeline, DRED, frame captures).
+$diag = 'target\diag\asap.exe'
+if (Test-Path -LiteralPath $diag) { Copy-Item -LiteralPath $diag -Destination "$Stage\asap-diag.exe" }
 Copy-Item -LiteralPath $core -Destination "$Stage\D3D12"
 Copy-Item -LiteralPath 'release\ASAP Launcher.cmd', 'release\asap.ps1' -Destination $Stage
 Copy-Item -LiteralPath 'asap.example.toml', 'README.md', 'LICENSE', 'CHANGELOG.md' -Destination $Stage
