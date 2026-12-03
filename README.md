@@ -74,12 +74,16 @@ It writes `dist\ASAP-v<version>-Windows-x64-AMD.zip` and its `.sha256`.
 
 ### Continuous integration and releases
 
-* `.github/workflows/ci.yml`: clippy and tests on Windows for pull requests.
-* `.github/workflows/release.yml`: on a `v*` tag (or run by hand), Windows x64
-  release build, asset policy, clippy, tests (including the loader's homebrew
-  probe title), smoke checks of `asap.exe` and the launcher script, the ZIP and
-  its SHA-256; for a tag, a GitHub **pre-release** with
-  `docs/release-notes-v<version>.md` as its notes.
+* `.github/workflows/ci.yml`: once per change of a pull request (and on pushes
+  to `dev`); a newer commit cancels the run of the one before it. Jobs:
+  clippy (default and diagnostics builds), the default tests (including the
+  loader's homebrew probe title and the asset policy), the diagnostics tests,
+  and the launcher (parsed in Windows PowerShell 5.1 and 7, `-SelfTest`).
+* `.github/workflows/release.yml`: on a `v*` tag (or run by hand), what CI does
+  not build: the Windows x64 release executable, smoke checks of `asap.exe`
+  and the launcher, the ZIP and `SHA256SUMS.txt`; for a tag, a GitHub
+  **pre-release** with `docs/release-notes-v<version>.md` as its notes. Tag
+  only commits whose pull request passed CI.
 
 To publish a version: set `version` in `Cargo.toml`, add its
 `docs/release-notes-v<version>.md` and `CHANGELOG.md` entry, then push the tag:

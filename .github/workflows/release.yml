@@ -1,7 +1,7 @@
 name: Release
 
 # Builds the real Windows x64 release of ASAP (asap.exe with the D3D12 Agility runtime), runs the
-# tests and the smoke checks, packages ASAP-v<version>-Windows-x64-AMD.zip with its SHA-256, and,
+# smoke checks of the executable and the launcher, packages ASAP-v<version>-Windows-x64-AMD.zip with its SHA-256, and,
 # for a v* tag, publishes it as a GitHub pre-release. Run by hand (Actions > Release > Run workflow)
 # to get the package as a build artifact without publishing anything.
 
@@ -53,19 +53,14 @@ jobs:
       - name: D3D12 Agility runtime
         run: cargo xtask agility
 
+      # Clippy and the full test suites (default and diagnostics, including the loader's homebrew probe
+      # title) ran in CI on the pull request that brought this commit to main; they are not run again
+      # here. What is checked here is what CI does not build: the release executable and the package.
       - name: Asset policy
         run: cargo xtask policy
 
-      - name: Clippy (warnings are errors)
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
       - name: Release build
         run: cargo build --release --locked -p jaxe
-
-      # Unit and integration tests, including the loader's homebrew probe title
-      # (tests/fixtures/hle-probe, our own stand-in built by the tests).
-      - name: Tests
-        run: cargo test --workspace --locked --no-fail-fast
 
       - name: Smoke checks of asap.exe
         shell: pwsh
