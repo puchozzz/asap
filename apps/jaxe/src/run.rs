@@ -165,6 +165,9 @@ pub fn run(
     }
     let cfg = jaxe_core::Config::load()?;
     let fsr = fsr_4k::FsrPreset::requested()?;
+    if execute {
+        jaxe_core::brand::stage(jaxe_core::brand::Stage::Preparing, "");
+    }
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let mut prepared = jaxe_loader::prepare(&original)?;
     let hash = prepared.original_hash.to_hex();
@@ -413,6 +416,7 @@ pub fn run(
         println!("not executing (pass --execute to start the title)");
         return Ok(());
     }
+    jaxe_core::brand::stage(jaxe_core::brand::Stage::Loaded, "");
     jaxe_loader::report_crashes();
     jaxe_loader::set_before_thread_shutdown(jaxe_hle::known_pipelines::flush);
     jaxe_loader::log_crashes_to(temp.with_file_name("crashes.log"));
@@ -431,6 +435,7 @@ pub fn run(
     jaxe_hle::runtime::set_title_dll_loader(Box::new(move |file| {
         late.load(file, show).map_err(|e| format!("{e:#}"))
     }));
+    jaxe_core::brand::stage(jaxe_core::brand::Stage::Running, "");
     // SAFETY: imports are bound; from here on we run title code.
     let main = unsafe { Arc::new(image).spawn_main(dlls)? };
     let code = main
@@ -489,7 +494,7 @@ fn watch(base: usize, size: usize) {
                 // SAFETY: four bytes inside the mapped image, checked above.
                 let value = unsafe { ((base + rva) as *const u32).read_volatile() };
                 if *seen != Some(value) {
-                    eprintln!("jaxe: title+{rva:#x} = {value:#x}");
+                    eprintln!("asap: title+{rva:#x} = {value:#x}");
                     *seen = Some(value);
                 }
             }
@@ -527,7 +532,7 @@ fn timers(base: usize, size: usize) {
                 })
                 .collect();
             eprintln!(
-                "jaxe: the title's timers at {} ms: frame_us {} limiter {} frames {}; timers (time ms, frames, step s, step ms): {}",
+                "asap: the title's timers at {} ms: frame_us {} limiter {} frames {}; timers (time ms, frames, step s, step ms): {}",
                 start.elapsed().as_millis(),
                 u32_at(FRAME_US),
                 u32_at(LIMITER_ON) & 0xff,
@@ -909,7 +914,7 @@ fn quiet_title_watchdog(base: usize, size: usize) {
     // SAFETY: inside the mapped image (checked above); code is readable.
     let found = unsafe { std::slice::from_raw_parts((base + TRAP) as *const u8, TRAP_BYTES.len()) };
     if found != TRAP_BYTES {
-        eprintln!("jaxe: the title's watchdog was not found where it is in the image this was made for: left alone");
+        eprintln!("asap: the title's watchdog was not found where it is in the image this was made for: left alone");
         return;
     }
     for (rva, expected) in [(0x2215bdc_usize, [0x73_u8, 0x2e]), (0x2215c70, [0x74, 0x04])] {
@@ -920,7 +925,7 @@ fn quiet_title_watchdog(base: usize, size: usize) {
         // SAFETY: two bytes of the mapped image's code, inside its size (checked above).
         let now = unsafe { [at.read(), at.add(1).read()] };
         if now != expected {
-            eprintln!("jaxe: the title's watchdog jump at +{rva:#x} is not the expected one: left alone");
+            eprintln!("asap: the title's watchdog jump at +{rva:#x} is not the expected one: left alone");
             continue;
         }
         let mut old = 0u32;
@@ -931,7 +936,7 @@ fn quiet_title_watchdog(base: usize, size: usize) {
                 at.add(1).write_volatile(0x90);
                 let mut back = 0u32;
                 VirtualProtect(at.cast(), 2, old, &mut back);
-                eprintln!("jaxe: the title's watchdog jump at +{rva:#x} into the trap is now a no-op");
+                eprintln!("asap: the title's watchdog jump at +{rva:#x} into the trap is now a no-op");
             }
         }
     }
@@ -945,8 +950,8 @@ fn quiet_title_watchdog(base: usize, size: usize) {
         }
     });
     match started {
-        Ok(_) => eprintln!("jaxe: the title's 30 s watchdog is told to quit, so a long stall is not ended as a crash"),
-        Err(error) => eprintln!("jaxe: the title's watchdog could not be told to quit: {error}"),
+        Ok(_) => eprintln!("asap: the title's 30 s watchdog is told to quit, so a long stall is not ended as a crash"),
+        Err(error) => eprintln!("asap: the title's watchdog could not be told to quit: {error}"),
     }
 }
 

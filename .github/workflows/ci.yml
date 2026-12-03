@@ -1,15 +1,20 @@
 name: CI
 
+# One run per change: a pull request is tested through its pull_request events only (a push to its
+# branch is not tested a second time); dev is tested on push; anything else by hand. main is reached
+# only through pull requests, which were tested before merging.
 on:
   pull_request:
   push:
     branches: [dev]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# A new commit cancels the run of the one before it: one group per pull request (or branch).
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -25,6 +30,8 @@ jobs:
       # The version and components pinned in rust-toolchain.toml.
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: clippy
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Clippy, diagnostics build
@@ -38,8 +45,10 @@ jobs:
       - uses: actions/checkout@v5
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test-default
       # Includes xtask's repository_passes_policy, the asset-policy check.
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --no-fail-fast
 
   test-diagnostics:
     name: Diagnostics tests
@@ -49,10 +58,34 @@ jobs:
       - uses: actions/checkout@v5
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --all-features --locked -- --test-threads=1
+        with:
+          shared-key: test-diagnostics
+      - run: cargo test --workspace --all-features --locked --no-fail-fast -- --test-threads=1
+
+  launcher:
+    name: Launcher (parse + self test)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Scripts parse in Windows PowerShell 5.1 and PowerShell 7
+        shell: pwsh
+        run: |
+          foreach ($f in 'release\asap.ps1', 'release\package.ps1') {
+            $full = (Resolve-Path $f).Path
+            $t = $null; $e = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($full, [ref]$t, [ref]$e)
+            if ($e) { $e | ForEach-Object { "$f $($_.Extent.StartLineNumber): $($_.Message)" }; exit 1 }
+            powershell -NoProfile -Command "`$t=`$null; `$e=`$null; [void][System.Management.Automation.Language.Parser]::ParseFile('$full', [ref]`$t, [ref]`$e); if (`$e) { `$e | ForEach-Object { `$_.Message }; exit 1 }"
+            if ($LASTEXITCODE -ne 0) { throw "$f does not parse in Windows PowerShell 5.1" }
+            "$f parses"
+          }
+      # The launcher's logic without its window: presets, frame rate and frame generation rules, analysis.
+      - name: Launcher self test (Windows PowerShell 5.1)
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File release\asap.ps1 -SelfTest
 
   check:
-    needs: [clippy, test-default, test-diagnostics]
+    needs: [clippy, test-default, test-diagnostics, launcher]
     if: always()
     runs-on: windows-latest
     timeout-minutes: 60
@@ -60,6 +93,7 @@ jobs:
       - name: Require all three jobs to pass
         run: |
           if ('${{ needs.clippy.result }}' -ne 'success' -or
+              '${{ needs.launcher.result }}' -ne 'success' -or
               '${{ needs.test-default.result }}' -ne 'success' -or
               '${{ needs.test-diagnostics.result }}' -ne 'success') {
             exit 1

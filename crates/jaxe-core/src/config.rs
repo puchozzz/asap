@@ -2,7 +2,7 @@
 //!
 //! Resolution order for each value: environment variable, then the config
 //! file (`JAXE_CONFIG`, else `./jaxe.toml`), then the default.
-//! See `jaxe.example.toml` at the repository root.
+//! See `asap.example.toml` at the repository root.
 
 use std::path::{Path, PathBuf};
 
@@ -54,8 +54,14 @@ impl Config {
             .clone()
             .unwrap_or_else(|| {
                 // (A config file from an older release, under its old name, still counts.)
+                // ASAP's own name first, then JAXE's, then the older one.
                 let legacy = PathBuf::from(concat!("vic", "tory.toml"));
-                if !PathBuf::from("jaxe.toml").is_file() && legacy.is_file() { legacy } else { PathBuf::from("jaxe.toml") }
+                ["asap.toml", "jaxe.toml"]
+                    .map(PathBuf::from)
+                    .into_iter()
+                    .chain([legacy])
+                    .find(|p| p.is_file())
+                    .unwrap_or_else(|| PathBuf::from("asap.toml"))
             });
         let file = if path.is_file() {
             let text = std::fs::read_to_string(&path)
@@ -63,7 +69,7 @@ impl Config {
             Some((path, text))
         } else if let Some(p) = explicit {
             anyhow::bail!(
-                "JAXE_CONFIG points at {}, which does not exist",
+                "ASAP_CONFIG (JAXE_CONFIG) points at {}, which does not exist",
                 p.display()
             );
         } else {
@@ -111,8 +117,8 @@ impl Config {
     /// The game directory, or a helpful error if it is not configured.
     pub fn require_game_dir(&self) -> Result<&Path> {
         self.game_dir.as_deref().context(
-            "no game directory configured: set JAXE_GAME_DIR or [paths].game_dir in \
-             jaxe.toml (see jaxe.example.toml)",
+            "no game directory configured: set ASAP_GAME_DIR (or JAXE_GAME_DIR), pick it in \
+             the ASAP launcher, or set [paths].game_dir in asap.toml (see asap.example.toml)",
         )
     }
 
@@ -142,20 +148,39 @@ fn subdir(root: &Path, sub: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// `%LOCALAPPDATA%/jaxe/<name>` (elsewhere the XDG or home cache).
+/// `%LOCALAPPDATA%/asap/<name>` (elsewhere the XDG or home cache). A PC
+/// that already has JAXE's folder (`.../jaxe/<name>`) and no ASAP one keeps
+/// using it: its saves and shader caches stay where they are.
 fn default_dir(name: &str) -> Result<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")
         .or_else(|| std::env::var_os("XDG_CACHE_HOME"))
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
-        .context("cannot determine a user directory; set JAXE_CACHE_DIR and JAXE_DATA_DIR")?;
-    Ok(base.join("jaxe").join(name))
+        .context("cannot determine a user directory; set ASAP_CACHE_DIR and ASAP_DATA_DIR")?;
+    Ok(pick_dir(&base, name, |p| p.is_dir()))
+}
+
+fn pick_dir(base: &Path, name: &str, exists: impl Fn(&Path) -> bool) -> PathBuf {
+    let ours = base.join("asap").join(name);
+    let theirs = base.join("jaxe").join(name);
+    if !exists(&ours) && exists(&theirs) { theirs } else { ours }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::ffi::OsString;
+
+    #[test]
+    fn an_existing_jaxe_folder_is_kept() {
+        let base = Path::new("/base");
+        let only_jaxe = |p: &Path| p.starts_with("/base/jaxe");
+        assert_eq!(pick_dir(base, "data", only_jaxe), PathBuf::from("/base/jaxe/data"));
+        let both = |_: &Path| true;
+        assert_eq!(pick_dir(base, "data", both), PathBuf::from("/base/asap/data"));
+        let none = |_: &Path| false;
+        assert_eq!(pick_dir(base, "cache", none), PathBuf::from("/base/asap/cache"));
+    }
 
     #[test]
     fn environment_overrides_file() {
@@ -217,7 +242,7 @@ mod tests {
 
     #[test]
     fn example_config_parses() {
-        let text = include_str!("../../../jaxe.example.toml");
+        let text = include_str!("../../../asap.example.toml");
         let parsed: FileConfig = toml::from_str(text).unwrap();
         assert!(parsed.paths.game_dir.is_some());
     }

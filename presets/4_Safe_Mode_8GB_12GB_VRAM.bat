@@ -1,4 +1,6 @@
 @echo off
+REM ASAP: these scripts are kept for compatibility. "ASAP Launcher.cmd" does all of this
+REM (profiles, shader preparation, save backup) without running scripts by hand.
 setlocal
 REM ============================================================================
 REM  PRESET 4: Safe Mode / 8-12 GB VRAM (Maximum Stability)
@@ -111,10 +113,11 @@ set "JAXE_PANEL=1"
 set "JAXE_PANEL_POS=top-right"
 
 echo ============================================================================
-echo  jaxe — Preset: Safe Mode (8-12 GB VRAM / Max Compatibility)
+echo  ASAP — Preset: Safe Mode (8-12 GB VRAM / Max Compatibility)
 echo  Strict VRAM/Commit Caps ^| NVMe Physical Pages ^| Full Descriptor Scans
 echo ============================================================================
 pushd "%ROOT%"
-start "" /WAIT /B /ABOVENORMAL "%ROOT%\jaxe.exe" run --console series-s "%GAME_EXE%" --execute
+if exist "%ROOT%\asap.exe" (set "ASAP_EXE=%ROOT%\asap.exe") else (set "ASAP_EXE=%ROOT%\jaxe.exe")
+start "" /WAIT /B /ABOVENORMAL "%ASAP_EXE%" run --console series-s "%GAME_EXE%" --execute
 popd
 pause

@@ -23,7 +23,8 @@
 //!
 //! When a count buffer is given, threads at or past `min(max, count)` return
 //! immediately without charging the list's budget or reading uninitialized
-//! tail slots. Each list has a budget (2^27 vertex instances or threads,
+//! tail slots. Each list has a budget ([`budget_log2`]: 2^29 vertex instances
+//! or threads on AMD cards, 2^27 elsewhere,
 //! groups counted as 64 threads, mesh groups as 128): active records past it
 //! run empty, saturating without 32-bit wraparound so a list of thousands of
 //! garbage records cannot run for seconds either.
@@ -61,7 +62,7 @@ RWByteAddressBuffer dst_args : register(u0);
 // The list's work so far (vertex instances, threads): past the budget,
 // records run empty.
 RWByteAddressBuffer budget : register(u1);
-static const uint BUDGET = 1u << 27;
+static const uint BUDGET = 1u << BUDGET_LOG2;
 // The vertices or indices an instance from which a draw record runs empty.
 static const uint MOST_DRAW = 1u << 23;
 // Groups of one dispatch; more run empty.
@@ -295,6 +296,40 @@ pub(crate) fn amd(device: &ID3D12Device) -> bool {
     }
 }
 
+/// The per-list budget of indirect work, as a power of two
+/// (`JAXE_INDIRECT_BUDGET_LOG2` / `ASAP_INDIRECT_BUDGET_LOG2`, 20..=30).
+///
+/// ASAP: vegetation flicker. The budget is a guard against garbage records
+/// (a slot the title has not filled) running until the driver resets; every
+/// record is bounded on its own as well (below 2^23 vertices an instance,
+/// 2^26 vertex instances). At 2^27 for a whole list, a dense scene's
+/// legitimate culled draws (forests and grass in the main pass plus their
+/// shadow cascades, often in one list and drawn late) went past it, and with
+/// [`rest`] every indirect record after that point in the list ran empty.
+/// The GPU culling's counts change with the camera every frame, so the point
+/// moved back and forth: trees, grass and their shadows popped in and out.
+/// The frame line counts these records ("ran empty for want of their list's
+/// budget"); on an AMD card (RDNA's dispatch and draw packets take 32-bit
+/// counts, as the console's) the default is 2^29, still bounded: a list of
+/// 2^29 vertex instances runs well under a second, far from a driver reset.
+/// Other cards keep 2^27.
+pub(crate) fn budget_log2(amd: bool) -> u32 {
+    let asked = std::env::var("JAXE_INDIRECT_BUDGET_LOG2").ok().and_then(|v| v.trim().parse::<u32>().ok());
+    budget_log2_from(asked, amd)
+}
+
+fn budget_log2_from(asked: Option<u32>, amd: bool) -> u32 {
+    asked.map_or(if amd { 29 } else { 27 }, |v| v.clamp(20, 30))
+}
+
+/// The budget the clamp was compiled with, as a power of two (0 before it was).
+static BUDGET_LOG2_USED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// For the frame line and the overlay.
+pub(crate) fn budget_log2_used() -> u32 {
+    BUDGET_LOG2_USED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether a record that does not fit in what is left of its list's budget
 /// takes the rest, so that every record after it runs empty too
 /// (`JAXE_INDIRECT_REST=0`: it takes nothing, and the next one that fits
@@ -317,9 +352,12 @@ fn one_dim() -> u32 {
 /// The clamp compiled from `source` (ours, or in the benchmark the one it
 /// replaced).
 fn make_from(device: &ID3D12Device, source: &str) -> windows::core::Result<Clamp> {
+    let is_amd = amd(device);
+    let log2 = budget_log2(is_amd);
+    BUDGET_LOG2_USED.store(log2, std::sync::atomic::Ordering::Relaxed);
     let source = &format!(
-        "#define WIDEST {}u\n#define REST {}\n#define ONE_DIM {}\n{source}",
-        widest(amd(device)),
+        "#define WIDEST {}u\n#define REST {}\n#define ONE_DIM {}\n#define BUDGET_LOG2 {log2}u\n{source}",
+        widest(is_amd),
         rest(),
         one_dim()
     );
@@ -650,6 +688,15 @@ fn uav_barrier() -> D3D12_RESOURCE_BARRIER {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn budget_defaults_by_vendor_and_stays_bounded() {
+        assert_eq!(super::budget_log2_from(None, true), 29);
+        assert_eq!(super::budget_log2_from(None, false), 27);
+        assert_eq!(super::budget_log2_from(Some(31), true), 30);
+        assert_eq!(super::budget_log2_from(Some(4), false), 20);
+        assert_eq!(super::budget_log2_from(Some(28), false), 28);
+    }
+
     use super::*;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;

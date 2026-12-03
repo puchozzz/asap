@@ -839,12 +839,12 @@ pub(crate) unsafe fn texture(
     if info.SizeInBytes == u64::MAX {
         return None;
     }
-    #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
     let mut pool = lock(&TEXTURES);
     if pool.blocks.is_empty() {
         pool.block = texture_block();
     }
     let block = pool.block;
+    #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
     let (piece, heap, again) = pool.take_ripe(info.SizeInBytes, info.Alignment.max(1), now(), Ripe::now(), || {
         let desc = D3D12_HEAP_DESC {
             SizeInBytes: block,
@@ -866,6 +866,12 @@ pub(crate) unsafe fn texture(
         }
         heap
     })?;
+    // ASAP: the pool's lock goes before anything below takes it again. Held
+    // to the end, the failure arm's `lock(&TEXTURES).give` (a placed texture
+    // refused, e.g. out of video memory) and the diagnostics book's note
+    // (which reads the block) locked the same mutex on the same thread: a
+    // hang (std's Mutex is not reentrant). The book's test hung CI so.
+    drop(pool);
     let mut made: Option<ID3D12Resource> = None;
     // SAFETY: the piece is no one else's; the heap lives while a piece of
     // it is taken.

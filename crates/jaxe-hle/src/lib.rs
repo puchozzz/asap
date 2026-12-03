@@ -25,6 +25,9 @@ pub mod runtime;
 pub use host::HostPolicy;
 pub use registry::{HleExport, HleModule, registry};
 pub use jaxe_gpu::console;
+#[cfg(windows)]
+pub use jaxe_gpu::hardware;
+pub use jaxe_gpu::telemetry;
 #[cfg(all(windows, feature = "diagnostics"))]
 pub use jaxe_gpu::replay;
 

@@ -99,12 +99,13 @@ fn reports_malformed_environment_in_both_translate_modes() {
 
     for args in [&[][..], &["--warm", "all"]] {
         for invalid in &invalid_values {
-            let output = Command::new(env!("CARGO_BIN_EXE_jaxe"))
+            let output = Command::new(env!("CARGO_BIN_EXE_asap"))
                 .arg("translate")
                 .args(args)
                 .arg(&input)
                 .current_dir(temp.path())
                 .env_remove("JAXE_CONFIG")
+                .env_remove("ASAP_CONFIG")
                 .env_remove("JAXE_EMIT_DUMP")
                 .env("JAXE_CACHE_DIR", temp.path().join("cache"))
                 .env("JAXE_DATA_DIR", temp.path().join("data"))

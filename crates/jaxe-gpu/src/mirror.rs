@@ -112,7 +112,7 @@ fn rig(device: &ID3D12Device) -> windows::core::Result<Rig> {
 /// A window over title memory `[start, start + len)` (64 KiB aligned) in the mirror, or `None`
 /// (off, not aligned, over [`most`], or the host refused): the caller makes it as before.
 pub(crate) fn window(start: u64, len: u64) -> Option<ID3D12Resource> {
-    if !on() || start % TILE != 0 || len % TILE != 0 || len == 0 {
+    if !on() || !start.is_multiple_of(TILE) || !len.is_multiple_of(TILE) || len == 0 {
         return None;
     }
     let began = std::time::Instant::now();

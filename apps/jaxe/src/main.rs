@@ -1,4 +1,4 @@
-//! `jaxe`: the command-line front end.
+//! `asap`: ASAP's command-line front end (built from the `jaxe` crate).
 //!
 //! Every command reads the user's own files and writes only to stdout or to
 //! the user's cache directory (outside the repository).
@@ -22,9 +22,10 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 #[derive(Parser)]
 #[command(
-    name = "jaxe",
-    version,
-    about = "Run an Xbox Series title natively on Windows"
+    name = "asap",
+    version = concat!(env!("CARGO_PKG_VERSION"), " AMD Experimental"),
+    about = "ASAP — AMD First. Made in Argentina. Runs an Xbox Series title natively on Windows (based on JAXE).",
+    after_help = "Every setting can be given as ASAP_<NAME> or, as before, JAXE_<NAME>."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -179,6 +180,10 @@ enum Command {
     Replay(replay::Replay),
     /// Show the resolved configuration and check it.
     Config,
+    /// What this PC's D3D12 device offers (adapter, architecture, driver,
+    /// feature level, shader model, wave lanes, tiers), as one JSON object.
+    /// The launcher's hardware detection reads it.
+    Hardware,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -217,6 +222,8 @@ fn adopt_legacy_settings() {
 }
 
 fn main() -> Result<()> {
+    // SAFETY: the very start of `main`, before any other thread exists.
+    unsafe { jaxe_core::brand::adopt_asap_env() };
     adopt_legacy_settings();
     jaxe_core::logging::init("info");
     // The audio recorder `run` starts for `JAXE_AUDIO_CAPTURE`.
@@ -281,7 +288,20 @@ fn main() -> Result<()> {
         #[cfg(all(windows, feature = "diagnostics"))]
         Command::Replay(options) => replay::run(options),
         Command::Config => show_config(),
+        Command::Hardware => show_hardware(),
     }
+}
+
+#[cfg(windows)]
+fn show_hardware() -> Result<()> {
+    let report = jaxe_hle::hardware::report().map_err(anyhow::Error::msg)?;
+    println!("{report}");
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn show_hardware() -> Result<()> {
+    anyhow::bail!("asap hardware: Windows only (D3D12)")
 }
 
 fn show_config() -> Result<()> {
@@ -349,7 +369,7 @@ pub(crate) fn default_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     let all: Vec<PathBuf> = cfg.game_dir.into_iter().chain(cfg.test_titles).collect();
     anyhow::ensure!(
         !all.is_empty(),
-        "no paths given and none configured (see jaxe.example.toml)"
+        "no paths given and none configured (see asap.example.toml)"
     );
     Ok(all)
 }

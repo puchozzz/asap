@@ -78,6 +78,10 @@ mod port_journal;
 mod land;
 pub mod list;
 pub mod object;
+pub mod perfmon;
+pub mod telemetry;
+#[cfg(windows)]
+pub mod hardware;
 pub mod pipeline;
 #[cfg(windows)]
 mod picked;

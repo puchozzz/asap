@@ -5,10 +5,11 @@ use std::path::Path;
 use std::process::Command;
 
 fn run_warm(root: &Path, cache: &Path, extra_env: &[(&str, &str)], args: &[&str]) -> String {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_jaxe"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_asap"));
     command
         .current_dir(root)
         .env_remove("JAXE_CONFIG")
+        .env_remove("ASAP_CONFIG")
         .env_remove("JAXE_WARM_BAD")
         .env_remove("JAXE_WAVE_WIDE")
         .env("JAXE_CACHE_DIR", cache)
@@ -43,7 +44,7 @@ fn parse_fingerprint(stdout: &str) -> String {
 
 #[test]
 fn warm_bad_fingerprint_override_again_and_help() {
-    let help = Command::new(env!("CARGO_BIN_EXE_jaxe"))
+    let help = Command::new(env!("CARGO_BIN_EXE_asap"))
         .args(["warm", "--help"])
         .output()
         .unwrap();

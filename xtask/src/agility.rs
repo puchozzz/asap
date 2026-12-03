@@ -1,7 +1,7 @@
-//! `cargo xtask agility`: the D3D12 Agility SDK runtime beside jaxe.exe.
+//! `cargo xtask agility`: the D3D12 Agility SDK runtime beside asap.exe (jaxe.exe before ASAP).
 //!
 //! Windows 10's in-box D3D12 stops at shader model 6.5, below what every
-//! translated pipeline needs (issue #84). jaxe.exe asks D3D12 for a newer
+//! translated pipeline needs (issue #84). asap.exe asks D3D12 for a newer
 //! runtime (`apps/jaxe/src/agility.rs`); this puts Microsoft's
 //! `D3D12Core.dll`, and the debug layer's `d3d12SDKLayers.dll`, where it
 //! looks: `<target>/<profile>/D3D12/`. `jaxe-shader`'s and `jaxe-gpu`'s test
@@ -30,7 +30,7 @@ const FILES: &[&str] = &[
     "build/native/bin/x64/D3D12Core.dll",
     "build/native/bin/x64/d3d12SDKLayers.dll",
 ];
-/// The profiles jaxe.exe is built with (README).
+/// The profiles asap.exe is built with (README).
 const PROFILES: &[&str] = &["debug", "release", "diag"];
 
 pub fn run(root: &Path, target: &Path) -> Result<()> {

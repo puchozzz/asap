@@ -111,7 +111,16 @@ pub extern "system" fn CreateWindowExW(
     param: *const c_void,
 ) -> HWND {
     let (x, y, width, height) = fit(parent, x, y, width, height);
-    // SAFETY: the title's own arguments, forwarded (the size fitted).
+    // A top-level window carries ASAP's name after the title's own.
+    let branded = (parent.is_null() && !name.is_null()).then(|| {
+        // SAFETY: a NUL-terminated title string.
+        let len = (0..).take_while(|&i| unsafe { *name.add(i) } != 0).count();
+        // SAFETY: `len` characters before its NUL.
+        branded_title(unsafe { std::slice::from_raw_parts(name, len) })
+    });
+    let name: PCWSTR = branded.as_ref().map_or(name, |w| w.as_ptr());
+    // SAFETY: the title's own arguments, forwarded (the size fitted, the
+    // name ours while the call runs).
     let hwnd = unsafe {
         wm::CreateWindowExW(
             ex_style, class, name, style, x, y, width, height, parent, menu, instance, param,
@@ -119,6 +128,18 @@ pub extern "system" fn CreateWindowExW(
     };
     hook(hwnd);
     hwnd
+}
+
+/// A title window's name with ASAP's after it: `Title — ASAP 0.1.0`
+/// (an empty name stays empty: a hidden helper window).
+fn branded_title(title: &[u16]) -> Vec<u16> {
+    let mut out = title.to_vec();
+    if !title.is_empty() {
+        let suffix = concat!(" \u{2014} ASAP ", env!("CARGO_PKG_VERSION"));
+        out.extend(suffix.encode_utf16());
+    }
+    out.push(0);
+    out
 }
 
 /// See [`CreateWindowExW`].
@@ -632,6 +653,15 @@ mod tests {
         ] {
             assert_eq!(parse_window_limit(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn top_level_windows_carry_asap_after_the_title() {
+        let title: Vec<u16> = "Game".encode_utf16().collect();
+        let branded = String::from_utf16_lossy(&branded_title(&title));
+        assert!(branded.starts_with("Game \u{2014} ASAP "), "{branded}");
+        assert!(branded.ends_with('\0'));
+        assert_eq!(branded_title(&[]), vec![0]);
     }
 
     #[test]

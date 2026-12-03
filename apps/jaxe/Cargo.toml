@@ -1,11 +1,15 @@
 [package]
 name = "jaxe"
-description = "Command-line front end: inspect, census, convert, run."
+description = "ASAP's command-line front end (asap.exe): inspect, census, convert, run."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[[bin]]
+name = "asap"
+path = "src/main.rs"
 
 [dependencies]
 jaxe-core.workspace = true
