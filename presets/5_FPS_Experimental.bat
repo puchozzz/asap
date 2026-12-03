@@ -1,4 +1,6 @@
 @echo off
+REM ASAP: these scripts are kept for compatibility. "ASAP Launcher.cmd" does all of this
+REM (profiles, shader preparation, save backup) without running scripts by hand.
 setlocal
 REM ============================================================================
 REM  PRESET 5: Wave 13 FPS experimental (opt-in, not the default)
@@ -125,11 +127,12 @@ set "JAXE_PANEL=1"
 set "JAXE_PANEL_POS=top-right"
 
 echo ============================================================================
-echo  jaxe — Preset: Wave 13 FPS experimental
+echo  ASAP — Preset: Wave 13 FPS experimental
 echo  Heap recheck off ^| Pipeline wait 16 ms ^| Lane core on
 echo  Run warm_shaders.bat first if this is a new shader cache.
 echo ============================================================================
 pushd "%ROOT%"
-start "" /WAIT /B /ABOVENORMAL "%ROOT%\jaxe.exe" run --console series-s "%GAME_EXE%" --execute
+if exist "%ROOT%\asap.exe" (set "ASAP_EXE=%ROOT%\asap.exe") else (set "ASAP_EXE=%ROOT%\jaxe.exe")
+start "" /WAIT /B /ABOVENORMAL "%ASAP_EXE%" run --console series-s "%GAME_EXE%" --execute
 popd
 pause

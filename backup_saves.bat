@@ -1,4 +1,6 @@
 @echo off
+REM ASAP: these scripts are kept for compatibility. "ASAP Launcher.cmd" does all of this
+REM (profiles, shader preparation, save backup) without running scripts by hand.
 setlocal
 set "ROOT=%~dp0"
 if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
@@ -14,7 +16,7 @@ if not exist "%SRC%" (
 )
 
 echo ============================================================================
-echo  Save Backup Utility — jaxe
+echo  Save Backup Utility — ASAP
 echo ============================================================================
 echo  [1] Backup %SRC% -^> %DST_LATEST% (+ timestamped copy)
 echo  [2] Restore %DST_LATEST% -^> %SRC%
