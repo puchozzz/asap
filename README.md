@@ -1,6 +1,6 @@
 # ASAP — AMD First. Made in Argentina.
 
-**ASAP v0.1.0 AMD Experimental** runs Xbox Series titles natively on Windows,
+**ASAP v0.1.0 — AMD First Experimental** runs Xbox Series titles natively on Windows,
 translating D3D12.X onto the PC's DirectX 12, with AMD Radeon (RDNA 2/3/4) as
 the primary target.
 
@@ -18,8 +18,9 @@ setting are kept; see [Credits](#credits).
 |------|--------|
 | Graphics | Vegetation (trees, grass and their shadows) no longer pops in and out when a command list's indirect work passes the clamp's budget — see [docs/asap-changes.md](docs/asap-changes.md). |
 | Measurement | Native, generated and output frame rates are measured apart; 1% / 0.1% lows; optional per-frame CSV (`ASAP_FRAMETIME_LOG`). |
-| Overlay | **ASAP Performance Monitor** on F3: compact → detailed → hidden. |
-| Launcher | `ASAP Launcher.cmd`: dark theme, profiles, FSR and Frame Generation set independently, FPS limit, overlay, diagnostics and logs, benchmark. |
+| Overlay | **ASAP Performance Monitor** on F3: compact → detailed → hidden; render, generated and presented FPS, lows, frame time graph, CPU (total and busiest core), GPU, RAM, VRAM split, resolution, FSR, frame generation, console profile, shader state. |
+| Launcher | `ASAP Launcher.cmd`: every setting of the original launcher, ASAP presets (Quality, Balanced, Performance, RDNA 2, Safe Mode, Custom), profiles import/export, hardware and D3D12 capability detection, benchmark (cold/warm cache, FG off/on), diagnostics and technical report, shader tools, recovery. |
+| Measurement | `ASAP_TELEMETRY_LOG`: one JSON line a second (CPU, busiest core, GPU, memory, dropped draws, cut indirect records, pipelines compiling). `asap.exe hardware`: the D3D12 device's real capabilities as JSON. |
 | Identity | `asap.exe` with its own icon and version information, `ASAP_*` settings, window titles, logs, docs. |
 | Releases | GitHub Actions builds, tests and packages `ASAP-v0.1.0-Windows-x64-AMD.zip` (+ SHA-256) on Windows x64. |
 
@@ -43,6 +44,8 @@ set, the `ASAP_` value wins. Older presets keep working unchanged.
 | `ASAP_PANEL_MODE` | `compact` (default) or `detailed`. |
 | `ASAP_PANEL_POS` | `top-left`, `top-right` (default), `bottom-left`, `bottom-right`. |
 | `ASAP_FRAMETIME_LOG` | Path of a CSV with one line per native frame. |
+| `ASAP_TELEMETRY_LOG` | Path of a JSON-lines file with one record of measurements a second. |
+| `ASAP_PANEL_SCALE` | Overlay size on top of its resolution scaling (0.5–2). |
 | `ASAP_INDIRECT_BUDGET_LOG2` | Per-list indirect work budget (20..30; default 29 on AMD, 27 elsewhere). |
 | `ASAP_CONFIG` | A config file other than `asap.toml` (then `jaxe.toml`); see `asap.example.toml`. |
 | `ASAP_STATUS_FILE` | File where `asap.exe` writes its startup stage (the launcher's loading screen reads it). |
@@ -95,7 +98,9 @@ See [docs/asap-testing.md](docs/asap-testing.md): what to run on the
 RX 6800 XT, what to look at in the logs, and how to compare frame times
 before and after with the launcher's benchmark.
 
-See also [CHANGELOG.md](CHANGELOG.md).
+See also [CHANGELOG.md](CHANGELOG.md) and the audit of the runtime,
+[docs/asap-audit.md](docs/asap-audit.md) (what is confirmed in the code, what
+still has to be measured).
 
 ## Credits
 

@@ -4,7 +4,7 @@ Todos los cambios relevantes de ASAP. Formato basado en
 [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/); versiones según
 [SemVer](https://semver.org/lang/es/).
 
-## [0.1.0] — AMD Experimental
+## [0.1.0] — AMD First Experimental
 
 Primera versión de ASAP — AMD First. Made in Argentina. Basada en la rama
 AMD de JAXE (GPL-3.0-or-later).
@@ -53,7 +53,46 @@ AMD de JAXE (GPL-3.0-or-later).
 - **GitHub Actions**: compilación release en Windows x64, pruebas, paquete
   ZIP con SHA-256 y publicación de la release como prerelease.
 
+- **Telemetría** (`ASAP_TELEMETRY_LOG`): una línea JSON por segundo.
+  - CPU total y núcleo más cargado (un hilo saturado se ve aunque el total
+    sea bajo), GPU ocupada y ociosa.
+  - Memoria: RAM, VRAM y desglose de la VRAM.
+  - Draws descartadas, indirectas recortadas y pipelines compilándose.
+- **`asap.exe hardware`**: las capacidades reales del dispositivo D3D12 en
+  JSON.
+  - Arquitectura por PCI ID, driver, feature level, shader model.
+  - Ondas, tiers de ray tracing, mesh shaders, VRS y sampler feedback.
+  - Enhanced barriers, tearing y runtime Agility.
+- **Launcher v2.**
+  - Conserva todos los ajustes del launcher original.
+  - Presets ASAP Quality, Balanced, Performance, RDNA 2, Safe Mode y
+    Custom. Cada uno muestra qué cambia antes de aplicarse.
+  - Perfiles: importar, exportar, restaurar valores de fábrica y restaurar
+    configuraciones anteriores.
+  - Detección de hardware con una recomendación.
+  - Benchmark que detecta caché fría o caliente y exporta CSV y JSON.
+  - Informe técnico.
+  - Recuperación: modo seguro, diálogo de error con el log y archivo de
+    crash.
+  - Validación de archivos y gestión de shaders.
+  - `-SelfTest` probado en la CI.
+- **Pantalla de carga con etapas reales**: Inicializando ASAP, Detectando
+  hardware, Cargando caché de shaders, Preparando pipelines, Cargando
+  recursos, Iniciando runtime, Inicializando D3D12 y Primer cuadro.
+- **Overlay**: paleta cálida, tamaño ajustable (`ASAP_PANEL_SCALE`), perfil
+  Series S o X, estado de shaders y núcleo más cargado.
+- **Auditoría** del runtime ([docs/asap-audit.md](docs/asap-audit.md)),
+  que separa lo confirmado en el código de las hipótesis.
+- **Release**: `SHA256SUMS.txt`, tanto del ZIP como de cada archivo dentro
+  de él.
+
 ### Cambiado
+- **Límite de FPS**: 30, 40, 45, 60 y Sin límite.
+  - 60 es lo que JAXE llamaba "Uncapped (unstable)", un intervalo de
+    16,7 ms.
+  - 40 y 45 no están verificados. Sin límite (0 ms) es experimental.
+- **Frame Generation 4 (ML)** sólo se ofrece en RX 9000. En otras GPUs se
+  usa FG 3, y el launcher lo dice.
 - **Identidad JAXE → ASAP**:
   - `asap.exe`, `asap.toml` / `asap.ini`, `%LOCALAPPDATA%\asap`.
   - Títulos de ventana, logs y documentación.

@@ -22,15 +22,20 @@ Copy `target\release\asap.exe` and the D3D12 folder beside
 folder (your `cache`, `data` and `fidelityfx` folders stay where they are;
 `jaxe.ini` is carried over to `asap.ini`).
 
-Check that the launcher script parses (prints nothing when it is fine):
+Check that the launcher script parses (prints nothing when it is fine), and
+run its self test:
 
 ```bash
 powershell -NoProfile -Command "$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path release\asap.ps1), [ref]$null, [ref]$e); $e"
 ```
 
+```bash
+powershell -NoProfile -ExecutionPolicy Bypass -File release\asap.ps1 -SelfTest
+```
+
 ## 2. Vegetation flicker (the main fix)
 
-1. Start with **ASAP Launcher.cmd**, profile **Equilibrado**, overlay on,
+1. Start with **ASAP Launcher.cmd**, preset **ASAP RDNA 2** (or **ASAP Balanced**), overlay on,
    mode **Detallado**.
 2. Go somewhere with dense trees and grass and turn the camera slowly.
 3. In the overlay, the **cut** counter should stay at 0 (it counts indirect
@@ -39,22 +44,36 @@ powershell -NoProfile -Command "$e=$null; [void][System.Management.Automation.La
    `indirect records a frame ran empty for want of their list's budget`.
    The frame lines show the budget in use: `2^29` on AMD.
 
-Before / after on the same spot: put `ASAP_INDIRECT_BUDGET_LOG2=27` in
-**Diagnóstico → Ajustes avanzados** (the old budget), play the same scene,
-then clear it. With 27, the old flicker and refusals should come back; with
+Before / after on the same spot: set **Rendimiento → Presupuesto indirecto**
+to 2^27 (JAXE's budget), play the same scene,
+then set it back to Auto. With 27, the old flicker and refusals should come back; with
 the default, not. If a driver ever hangs (TDR) with 29, try 28 and report it.
 
-## 3. Frame times, native vs generated
+## 3. Benchmark (launcher → Benchmark)
 
-1. Leave **Registrar frametimes** on (Overlay section).
-2. Play a fixed route for 2-3 minutes; close the game.
-3. **Diagnóstico → Analizar última sesión**: average native fps, frame time,
-   worst frame, 1% and 0.1% lows, generated fps and output fps.
-4. Repeat with Frame Generation on: native fps should stay about the same,
-   generated fps should appear, and output = native + generated.
+1. Pick the duration (120 s is a good start), the warm-up (10 s) and a name
+   for the route. Press **Iniciar benchmark**. Drive the same route every
+   time, then close the game.
+2. The launcher measures from the end of the warm-up to the end of the
+   duration. It saves `benchmarks\bench-*.json` and a row in
+   `benchmarks\results.csv` with:
+   * render, generated and presented fps;
+   * 1% and 0.1% lows;
+   * frame time average, p99 and worst, and spikes;
+   * CPU and busiest core, GPU busy, VRAM peak;
+   * dropped draws, cut indirect records, seconds compiling pipelines.
+3. **Cold vs warm cache.** The first run after an update or a driver change
+   is detected as *fría*: pipelines had to be compiled. Run it again for
+   *caliente*.
+4. **Frame generation.** Run once with FG off and once with it on. Render
+   fps should be about the same; generated fps appears;
+   presented = render + generated.
+5. Diagnóstico → **Generar informe técnico** puts the system, the D3D12
+   capabilities, the settings, every benchmark and the log's warnings into
+   one text file in `reports\`. That file is what to send back.
 
-The CSV is `logs\frametimes-*.csv` (`time_ms,frame_ms,generated`) if you want
-to load it in CapFrameX or a spreadsheet.
+The raw logs are `logs\frametimes-*.csv` (`time_ms,frame_ms,generated`)
+and `logs\telemetry-*.jsonl` (one JSON line a second).
 
 ## 4. Overlay
 

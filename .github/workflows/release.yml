@@ -126,7 +126,7 @@ jobs:
           name: ASAP-v${{ steps.version.outputs.version }}-Windows-x64-AMD
           path: |
             dist/ASAP-v${{ steps.version.outputs.version }}-Windows-x64-AMD.zip
-            dist/ASAP-v${{ steps.version.outputs.version }}-Windows-x64-AMD.zip.sha256
+            dist/SHA256SUMS.txt
           if-no-files-found: error
 
       # Only for a v* tag. Marked as a pre-release: it has not been verified on AMD hardware by CI.
@@ -134,9 +134,9 @@ jobs:
         if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
         with:
-          name: ASAP v${{ steps.version.outputs.version }} — AMD Experimental
+          name: ASAP v${{ steps.version.outputs.version }} — AMD First Experimental
           body_path: docs/release-notes-v${{ steps.version.outputs.version }}.md
           prerelease: true
           files: |
             dist/ASAP-v${{ steps.version.outputs.version }}-Windows-x64-AMD.zip
-            dist/ASAP-v${{ steps.version.outputs.version }}-Windows-x64-AMD.zip.sha256
+            dist/SHA256SUMS.txt

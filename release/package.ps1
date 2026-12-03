@@ -1,7 +1,8 @@
 # Builds the release folder and ZIP of ASAP from a finished release build.
 #   powershell -NoProfile -ExecutionPolicy Bypass -File release\package.ps1 [-Version 0.1.0] [-Out dist]
 # Expects target\release\asap.exe and target\release\D3D12\D3D12Core.dll (cargo xtask agility, then
-# cargo build --release -p jaxe). Writes <Out>\ASAP-v<Version>-Windows-x64-AMD.zip and its .sha256.
+# cargo build --release -p jaxe). Writes <Out>\ASAP-v<Version>-Windows-x64-AMD.zip and <Out>\SHA256SUMS.txt
+# (the ZIP's SHA-256); inside the ZIP, SHA256SUMS.txt lists every file's.
 # Only files from this repository and the build go in: no game files, no firmware, nothing proprietary
 # except Microsoft's redistributable D3D12 Agility runtime.
 param([string]$Version = '', [string]$Out = 'dist')
@@ -27,7 +28,7 @@ Copy-Item -LiteralPath $exe -Destination $Stage
 Copy-Item -LiteralPath $core -Destination "$Stage\D3D12"
 Copy-Item -LiteralPath 'release\ASAP Launcher.cmd', 'release\asap.ps1' -Destination $Stage
 Copy-Item -LiteralPath 'asap.example.toml', 'README.md', 'LICENSE', 'CHANGELOG.md' -Destination $Stage
-Copy-Item -LiteralPath 'docs\asap-changes.md', 'docs\asap-testing.md', 'docs\asset-policy.md' -Destination "$Stage\docs"
+Copy-Item -LiteralPath 'docs\asap-changes.md', 'docs\asap-testing.md', 'docs\asap-audit.md', 'docs\asset-policy.md' -Destination "$Stage\docs"
 Set-Content -LiteralPath "$Stage\version.txt" -Value $Version -Encoding ASCII
 
 @"
@@ -66,9 +67,14 @@ if ($bad) { throw "unexpected files in the package: $($bad.FullName -join ', ')"
 $dlls = @(Get-ChildItem -LiteralPath $Stage -Recurse -Filter *.dll | ForEach-Object Name)
 if ($dlls.Count -ne 1 -or $dlls[0] -ne 'D3D12Core.dll') { throw "unexpected DLLs: $($dlls -join ', ')" }
 
+# SHA-256 of every file in the package, inside it (Get-FileHash / sha256sum -c format).
+Get-ChildItem -LiteralPath $Stage -Recurse -File | Sort-Object FullName | ForEach-Object {
+    "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.FullName.Substring($Stage.Length + 1) -replace '\\', '/')"
+} | Set-Content -LiteralPath "$Stage\SHA256SUMS.txt" -Encoding ASCII
+
 Compress-Archive -Path "$Stage\*" -DestinationPath $Zip -CompressionLevel Optimal
 $hash = (Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash.ToLowerInvariant()
-"$hash  $Name.zip" | Set-Content -LiteralPath "$Zip.sha256" -Encoding ASCII -NoNewline
+"$hash  $Name.zip" | Set-Content -LiteralPath (Join-Path $Out 'SHA256SUMS.txt') -Encoding ASCII
 Get-ChildItem -LiteralPath $Stage -Recurse -File | ForEach-Object { '{0,12:N0}  {1}' -f $_.Length, $_.FullName.Substring($Stage.Length + 1) }
 "$Zip"
 "SHA-256 $hash"
