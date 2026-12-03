@@ -1365,21 +1365,18 @@ fn video_memory_percent() -> u64 {
 /// of the VRAM budget and 256 from 98 %, after `jaxe-vitesse` 7ada43b6).
 /// Keeps cards from overshooting 100 % VRAM without downscaling textures in
 /// the 90-94 % operating range.
+///
+/// ASAP: `JAXE_TEXTURE_MAX=full` (`original`): the title's own sizes while the
+/// card has room (below 95 % of its budget), and the same 512 / 256 steps
+/// above it. The unset default kept every 2048 and 4096 texture at 1024 even
+/// on a 16 GB card with gigabytes free: less detail than the console shows.
 #[cfg(windows)]
 fn over_cap(desc: &ResourceDesc) -> u32 {
     static SET: crate::live::Cached = crate::live::Cached::new();
-    let set = SET.get_option(|| {
-        crate::live::var("JAXE_TEXTURE_MAX")
-            .and_then(|v| v.trim().parse::<u64>().ok())
-    });
-    if set == Some(0) {
+    let set = SET.get_option(|| crate::live::var("JAXE_TEXTURE_MAX").and_then(|v| parse_texture_max(&v)));
+    let Some(max) = texture_cap(set, video_memory_percent) else {
         return 0;
-    }
-    let max = set.unwrap_or_else(|| match video_memory_percent() {
-        0..95 => 1024,
-        95..98 => 512,
-        _ => 256,
-    });
+    };
     let mut skip = 0u32;
     while (desc.width >> skip) > max || (u64::from(desc.height) >> skip) > max {
         if skip + 1 >= u32::from(desc.mip_levels) {
@@ -1388,6 +1385,37 @@ fn over_cap(desc: &ResourceDesc) -> u32 {
         skip += 1;
     }
     skip
+}
+
+/// `JAXE_TEXTURE_MAX` read: a side in pixels (0: no cap at all), or `full`
+/// / `original` ([`TEXTURE_FULL`]).
+fn parse_texture_max(v: &str) -> Option<u64> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "full" | "original" => Some(TEXTURE_FULL),
+        n => n.parse::<u64>().ok(),
+    }
+}
+
+/// [`parse_texture_max`]'s value for `full`.
+const TEXTURE_FULL: u64 = u64::MAX - 1;
+
+/// The largest side a texture keeps, or `None` for no cap, from the setting
+/// and the share of the VRAM budget in use (asked only when it matters).
+fn texture_cap(set: Option<u64>, percent: impl FnOnce() -> u64) -> Option<u64> {
+    match set {
+        Some(0) => None,
+        Some(TEXTURE_FULL) => match percent() {
+            0..95 => None,
+            95..98 => Some(512),
+            _ => Some(256),
+        },
+        Some(max) => Some(max),
+        None => Some(match percent() {
+            0..95 => 1024,
+            95..98 => 512,
+            _ => 256,
+        }),
+    }
 }
 
 /// The level a host copy begins at for views that start at `first`: one the
@@ -4339,6 +4367,26 @@ pub(crate) fn test_buffer(width: u64) -> This {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn texture_cap_keeps_the_titles_sizes_with_full() {
+        // Unset: JAXE's 1024 under 95 % of the budget.
+        assert_eq!(texture_cap(None, || 50), Some(1024));
+        assert_eq!(texture_cap(None, || 96), Some(512));
+        assert_eq!(texture_cap(None, || 99), Some(256));
+        // full: no cap while the card has room, the same steps above.
+        let full = parse_texture_max("full");
+        assert_eq!(full, Some(TEXTURE_FULL));
+        assert_eq!(parse_texture_max(" Original "), Some(TEXTURE_FULL));
+        assert_eq!(texture_cap(full, || 50), None);
+        assert_eq!(texture_cap(full, || 94), None);
+        assert_eq!(texture_cap(full, || 95), Some(512));
+        assert_eq!(texture_cap(full, || 98), Some(256));
+        // A number is a fixed cap; 0 none at all, whatever the VRAM.
+        assert_eq!(texture_cap(parse_texture_max("2048"), || 99), Some(2048));
+        assert_eq!(texture_cap(parse_texture_max("0"), || 99), None);
+        assert_eq!(parse_texture_max("big"), None);
+    }
     use crate::object::slot;
 
     #[test]

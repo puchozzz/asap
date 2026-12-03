@@ -108,7 +108,7 @@ function Get-D3D12Caps($hw) {
 $Defaults = [ordered]@{
     GameDir = ''; Quality = 'Auto'; Resolution = 'Auto'; Console = 'Auto'; Fps = '30'; VSync = 'Off'; RayTracing = 'Off'
     Window = 'Borderless'; Overlay = 'Off'; OverlayMode = 'Compact'; OverlayPos = 'top-right'; OverlayScale = '100'
-    FrametimeLog = 'On'; Telemetry = 'On'; IndirectBudget = 'Auto'
+    FrametimeLog = 'On'; Telemetry = 'On'; IndirectBudget = 'Auto'; Textures = 'Auto'
     Mouse = 'On'; Performance = 'Off'; Upscaler = 'Auto'; UpscaleQuality = 'Quality'; FrameGen = 'Off'; Precompile = 'On'
     AntiLag = 'Off'; Ultrawide = 'Off'; SkipIntro = 'Off'; WorldDetail = 'High'; Profile = 'ASAP Balanced'; Extra = ''
 }
@@ -206,6 +206,15 @@ function Get-Tier($hw, $s, [bool]$NoMod = $false) {
                    $e.JAXE_TEXTURE_STAGE_MB = 64; $e.JAXE_CARD_BUFFERS_MIN_KB = 128; $e.JAXE_CARD_BUFFERS_MB = 768
                    $e.JAXE_CARD_ROOM_FOR_TARGETS_MB = 2048; $e.JAXE_SEGMENT_TIGHT = 85; $e.JAXE_WINDOW_BUDGET_MB = 96
                    $e.JAXE_CARD_WINDOWS_MB = 384; $e.JAXE_CARD_WINDOWS_PERCENT = 65 }
+    }
+    # Texture size (ASAP). JAXE kept every streamed texture at most 1024 px wide even on 16 GB cards with room
+    # to spare. Original: the title's own sizes while the card has room (below 95 % of its VRAM budget; 512 /
+    # 256 px above, as before). Auto: original on 16 GB+ cards at High quality, the quality's cap otherwise.
+    switch ($s.Textures) {
+        'Original' { $e.JAXE_TEXTURE_MAX = 'full' }
+        '1024'     { $e.JAXE_TEXTURE_MAX = 1024 }
+        '512'      { $e.JAXE_TEXTURE_MAX = 512 }
+        default    { if ($q -eq 'High' -and $hw.VramGB -ge 16) { $e.JAXE_TEXTURE_MAX = 'full' } }
     }
     # RAM: every PC gets the lean pools. The game's own memory is backed by a file on the SSD only on
     # PCs under 24 GB (less commit, at the cost of disk reads): on 32 GB it went out to disk and came
@@ -572,14 +581,14 @@ function Check-Update {
 
 # ---------- presets and profiles ----------
 # The settings a preset or profile carries (not the game folder, window placement or advanced switches).
-$ProfileKeys = @('Quality', 'Resolution', 'Console', 'Fps', 'VSync', 'Upscaler', 'UpscaleQuality', 'FrameGen', 'WorldDetail',
+$ProfileKeys = @('Quality', 'Textures', 'Resolution', 'Console', 'Fps', 'VSync', 'Upscaler', 'UpscaleQuality', 'FrameGen', 'WorldDetail',
                  'RayTracing', 'AntiLag', 'Performance', 'Overlay', 'OverlayMode', 'Window', 'Ultrawide')
 # ASAP presets. Each says what it changes before it is applied; none lowers anything without saying so.
 # 'ASAP Custom' changes nothing: it marks the settings as the player's own.
 $Presets = [ordered]@{
     'ASAP Quality' = @{
         Note = 'Fidelidad y estabilidad: calidad Alta, detalle del mundo completo, FSR en Calidad, 30 fps estables, sin Frame Generation.'
-        Set = @{ Quality = 'High'; Console = 'Auto'; Fps = '30'; Upscaler = 'Auto'; UpscaleQuality = 'Quality'; FrameGen = 'Off'
+        Set = @{ Quality = 'High'; Textures = 'Original'; Console = 'Auto'; Fps = '30'; Upscaler = 'Auto'; UpscaleQuality = 'Quality'; FrameGen = 'Off'
                  WorldDetail = 'High'; RayTracing = 'Off'; AntiLag = 'Off'; Performance = 'Off' } }
     'ASAP Balanced' = @{
         Note = 'Recomendado para empezar. Calidad automática según la VRAM, detalle completo, FSR en Calidad, 30 fps, Anti-Lag 2.'
@@ -591,11 +600,11 @@ $Presets = [ordered]@{
                  WorldDetail = 'Balanced'; RayTracing = 'Off'; AntiLag = 'On'; Performance = 'Off' } }
     'ASAP RDNA 2' = @{
         Note = 'Para RX 6000 (RDNA 2): FSR 3.1 (FSR 4 en RDNA 2 es el puerto INT8, más costoso), Calidad, detalle completo, Anti-Lag 2, 30 fps. Basado en las capacidades de RDNA 2; pendiente de validar con el benchmark en una RX 6800 XT.'
-        Set = @{ Quality = 'Auto'; Console = 'Series S'; Fps = '30'; Upscaler = 'FSR 3'; UpscaleQuality = 'Quality'; FrameGen = 'Off'
+        Set = @{ Quality = 'Auto'; Textures = 'Auto'; Console = 'Series S'; Fps = '30'; Upscaler = 'FSR 3'; UpscaleQuality = 'Quality'; FrameGen = 'Off'
                  WorldDetail = 'High'; RayTracing = 'Off'; AntiLag = 'On'; Performance = 'Off' } }
     'ASAP Safe Mode' = @{
         Note = 'Recuperación: el escalador propio del juego (sin DLL de FidelityFX), sin Frame Generation, sin Anti-Lag, sin ultrawide, ventana, Series S, 30 fps. Para descartar problemas.'
-        Set = @{ Quality = 'Auto'; Console = 'Series S'; Fps = '30'; VSync = 'Off'; Upscaler = 'Off'; FrameGen = 'Off'; RayTracing = 'Off'
+        Set = @{ Quality = 'Auto'; Textures = '1024'; Console = 'Series S'; Fps = '30'; VSync = 'Off'; Upscaler = 'Off'; FrameGen = 'Off'; RayTracing = 'Off'
                  AntiLag = 'Off'; Ultrawide = 'Off'; Window = 'Windowed'; Performance = 'Off' } }
     'ASAP Custom' = @{
         Note = 'Tus propios ajustes: no cambia nada, sólo marca la configuración como personalizada.'
@@ -1019,6 +1028,9 @@ function Invoke-SelfTest {
     $t = [ordered]@{}; foreach ($k in $Defaults.Keys) { $t[$k] = $Defaults[$k] }
     $tier = Get-Tier $rdna2 $t $true
     Check 'defaults keep full world detail' ($tier.Env.JAXE_LOD_SCALE -eq '1.0')
+    Check 'defaults keep the title''s texture sizes on a 16 GB card' ($tier.Env.JAXE_TEXTURE_MAX -eq 'full')
+    $small = [pscustomobject]@{ Gpu = 'AMD Radeon RX 6600'; Gen = 'RDNA2'; VramGB = 8; RamGB = 16; Threads = 12; Cpu = 'x'; Driver = 'x'; Os = 'x'; Caps = $null; Warning = '' }
+    Check '8 GB card keeps a texture cap' ((Get-Tier $small $t $true).Env.JAXE_TEXTURE_MAX -eq 512)
     Check 'defaults keep FSR at Quality' ($tier.Env.JAXE_FSR_4K -eq 'quality')
     Check 'Auto upscaler on RDNA 2 is FSR 3.1' ($tier.Env.JAXE_FSR_VERSION -eq 3)
     Check '30 fps is a 33.333 ms interval' ($tier.Env.JAXE_FRAME_INTERVAL_MS -eq '33.333')
@@ -1161,6 +1173,7 @@ $help = @{
     Telemetry      = "Una línea JSON por segundo (logs\telemetry-*.jsonl): CPU, núcleo más cargado, GPU, RAM, VRAM, draws descartadas, compilaciones. Lo usan el análisis y el benchmark."
     Precompile     = "Antes de cada inicio compila los shaders que vieron sesiones anteriores, para que no haya tirones. Un segundo si no cambió nada; varios minutos tras una actualización o un driver nuevo."
     IndirectBudget = "Presupuesto de trabajo indirecto por lista de comandos (arreglo del parpadeo de vegetación).`nAuto: 2^29 en AMD. 27 = el valor de JAXE (para comparar). Si ves cuelgues del driver (TDR), probá 28."
+    Textures       = "Tamaño de las texturas.`nOriginal: el del juego mientras la placa tenga lugar (por debajo del 95 % de su VRAM; arriba baja a 512 / 256 px para no quedarse sin memoria).`n1024: el tope de JAXE (menos detalle en texturas grandes).`nAuto: Original en placas de 16 GB o más con calidad Alta; si no, el tope de la calidad elegida."
     OverlayScale   = "Tamaño del overlay respecto de su tamaño normal (que ya se adapta a la resolución)."
 }
 # Values shown in Spanish, saved in English (the ini and Get-Tier use the English values).
@@ -1171,11 +1184,12 @@ $Es = @{ 'Auto' = 'Auto'; 'High' = 'Alta'; 'Medium' = 'Media'; 'Low' = 'Baja'; '
          'Auto (newest for this card)' = 'Auto (lo mejor para esta placa)'; 'FSR 3' = 'FSR 3.1'; 'FSR 4' = 'FSR 4 (4.1.2)'
          'FSR 3 FG' = 'FSR Frame Generation 3 (analítica)'; 'FSR 4 FG' = 'FSR Frame Generation 4 (ML, RX 9000)'
          '30' = '30 (Locked 30, consola)'; '40' = '40 (no verificado)'; '45' = '45 (no verificado)'; '60' = '60 (el "Uncapped" de JAXE)'
-         'Uncapped' = 'Sin límite (experimental)' }
+         'Uncapped' = 'Sin límite (experimental)'; 'Original' = 'Original (tamaño del juego)' }
 function Get-Label($key, $value) {
     $value = [string]$value
     if ($key -eq 'IndirectBudget' -and $value -match '^\d+$') { return "2^$value$(if ($value -eq '27') { ' (JAXE)' })" }
     if ($key -eq 'OverlayScale') { return "$value %" }
+    if ($key -eq 'Textures' -and $value -match '^\d+$') { return "$value px (tope)" }
     if ($key -ne 'Fps' -and $value -match '^\d+$') { return $value }
     if ($Es.ContainsKey($value)) { $Es[$value] } else { $value }
 }
@@ -1237,6 +1251,7 @@ New-Button $pg 0 $y 'Iniciar en modo seguro' { Start-SafeMode } 220 | Out-Null
 # --- Gráficos ---
 $pg = New-Page 'Gráficos'; $y = 44
 Add-Row $pg ([ref]$y) 'Quality (memoria de video)' 'Quality' @('Auto', 'High', 'Medium', 'Low') | Out-Null
+Add-Row $pg ([ref]$y) 'Texturas' 'Textures' @('Auto', 'Original', '1024', '512') | Out-Null
 Add-Row $pg ([ref]$y) 'Resolution (salida)' 'Resolution' @('Auto', '1080p', '1440p', '4K') | Out-Null
 Add-Row $pg ([ref]$y) 'Console profile' 'Console' @('Auto', 'Series S', 'Series X (heavier)') | Out-Null
 Add-Row $pg ([ref]$y) 'World detail' 'WorldDetail' @('High', 'Balanced', 'Performance') | Out-Null
