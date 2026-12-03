@@ -1037,18 +1037,18 @@ function Invoke-SelfTest {
     New-Item -ItemType Directory -Force $tmp | Out-Null
     $lines = @('time_ms,frame_ms,generated'); $time = 0.0
     for ($i = 0; $i -lt 100; $i++) { $ms = if ($i -in 40, 80) { 50.0 } else { 10.0 }; $time += $ms; $lines += [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0:0.000},{1:0.000},1', $time, $ms) }
-    $lines | Set-Content -LiteralPath "$tmp.csv" -Encoding ASCII
-    $m = Measure-Frames "$tmp.csv"
+    $lines | Set-Content -LiteralPath "$tmp\f.csv" -Encoding ASCII
+    $m = Measure-Frames "$tmp\f.csv"
     Check 'frames counted' ($m.frames -eq 100)
     Check 'average fps' ([math]::Abs($m.avg_fps - 100 / 1.08) -lt 0.05)
     Check '1% low is the slowest frame' ([math]::Abs($m.low1_fps - 20) -lt 0.01)
     Check 'generated counted apart' ([math]::Abs($m.output_fps - 2 * $m.avg_fps) -lt 0.05)
     Check 'spikes over 50 ms' ($m.spikes_over_50ms -eq 0 -and $m.spikes_2x_median -eq 2)
-    Check 'window cuts frames' ((Measure-Frames "$tmp.csv" 0 0.5).frames -lt 100)
+    Check 'window cuts frames' ((Measure-Frames "$tmp\f.csv" 0 0.5).frames -lt 100)
     @('{"t_s":0.0,"cpu_pct":20.0,"cpu_peak_core_pct":90.0,"gpu_busy_pct":50,"vram_used_bytes":1000,"pipelines_compiling":2,"render_size":[1280,720],"output_size":[1920,1080],"upscaler":3,"frame_generation":0}',
       '{"t_s":1.0,"cpu_pct":30.0,"cpu_peak_core_pct":100.0,"gpu_busy_pct":70,"vram_used_bytes":3000,"pipelines_compiling":0,"render_size":[1280,720],"output_size":[1920,1080],"upscaler":3,"frame_generation":0}') |
-        Set-Content -LiteralPath "$tmp	.jsonl" -Encoding ASCII
-    $tm = Measure-Telemetry "$tmp	.jsonl"
+        Set-Content -LiteralPath "$tmp\t.jsonl" -Encoding ASCII
+    $tm = Measure-Telemetry "$tmp\t.jsonl"
     Check 'telemetry averages' ($tm.cpu_pct_avg -eq 25 -and $tm.cpu_peak_core_pct_avg -eq 95 -and $tm.gpu_busy_pct_avg -eq 60)
     Check 'telemetry peaks' ($tm.vram_used_bytes_max -eq 3000 -and $tm.seconds_compiling_pipelines -eq 1 -and $tm.render_size -eq '1280x720')
     Remove-Item -LiteralPath $tmp -Recurse -Force
@@ -1519,6 +1519,8 @@ $f.Location = New-Object Drawing.Point(($work.X + [math]::Max(0, ($work.Width - 
 [void]$f.ShowDialog()
 [Environment]::Exit(0)   # also ends the -NoExit console the .cmd opened
 } catch {
+    # Without a window (-SelfTest in CI) an error is printed and fails the run; a dialog would wait forever.
+    if ($SelfTest) { "FAIL (error) $($_.Exception.Message)`r`n$($_.InvocationInfo.PositionMessage)"; [Environment]::Exit(1) }
     [void][Windows.Forms.MessageBox]::Show("El launcher encontró un error:`n`n$($_.Exception.Message)`n`n$($_.InvocationInfo.PositionMessage)", 'ASAP', 'OK', 'Error')
     [Environment]::Exit(1)
 }
