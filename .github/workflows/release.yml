@@ -107,6 +107,9 @@ jobs:
             "$f parses"
           }
 
+      - name: Launcher self test
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File release\asap.ps1 -SelfTest
+
       - name: Package
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File release\package.ps1 -Version ${{ steps.version.outputs.version }} -Out dist
