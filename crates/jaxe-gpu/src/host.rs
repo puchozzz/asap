@@ -12055,6 +12055,7 @@ impl Host {
             }
             showing.next("the frame meter");
             if status == windows::Win32::Foundation::S_OK {
+                crate::perfmon::presented(crate::framegen::hud_status().1);
                 p.panel.frame(p.meter.line_due());
             }
             let presented = p.meter.record_present(p.hwnd, status);
