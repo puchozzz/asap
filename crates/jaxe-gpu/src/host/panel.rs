@@ -47,15 +47,16 @@ const UPLOADS: usize = 4;
 const VERSION: &str = concat!("ASAP ", env!("CARGO_PKG_VERSION"), " AMD Experimental");
 
 // Palette (sRGB 0..255). Celeste: the light blue of Argentina's flag.
-const CARD: [u8; 3] = [8, 10, 14];
-const CARD_ALPHA: u8 = 196;
-const CELESTE: [u8; 3] = [116, 172, 223];
-const CELESTE_SOFT: [u8; 3] = [72, 112, 150];
-const SUN: [u8; 3] = [246, 180, 14];
-const WHITE: [u8; 3] = [238, 241, 245];
-const MUTED: [u8; 3] = [140, 150, 164];
-const FAINT: [u8; 3] = [52, 60, 72];
-const WARN: [u8; 3] = [240, 120, 90];
+// ASAP's palette (the launcher's): warm black, cream, soft orange.
+const CARD: [u8; 3] = [14, 12, 10];
+const CARD_ALPHA: u8 = 200;
+const ACCENT: [u8; 3] = [242, 153, 74];
+const ACCENT_SOFT: [u8; 3] = [150, 98, 54];
+const SUN: [u8; 3] = [242, 153, 74];
+const CREAM: [u8; 3] = [243, 235, 221];
+const MUTED: [u8; 3] = [166, 156, 142];
+const FAINT: [u8; 3] = [58, 50, 44];
+const WARN: [u8; 3] = [240, 110, 90];
 
 /// What the overlay shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,9 +168,20 @@ fn ui_scale(height: u32) -> f32 {
     (height as f32 / 1080.0).clamp(0.75, 3.0)
 }
 
+/// The player's size for the overlay on top of [`ui_scale`]
+/// (`JAXE_PANEL_SCALE` / `ASAP_PANEL_SCALE`, 0.5 to 2; 1 unset or malformed).
+fn user_scale() -> f32 {
+    static SCALE: OnceLock<f32> = OnceLock::new();
+    *SCALE.get_or_init(|| parse_scale(std::env::var("JAXE_PANEL_SCALE").ok().as_deref()))
+}
+
+fn parse_scale(spec: Option<&str>) -> f32 {
+    spec.and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite() && (0.5..=2.0).contains(v)).unwrap_or(1.0)
+}
+
 /// Logical box sizes (at 1080p).
 const COMPACT: (u32, u32) = (318, 112);
-const DETAILED: (u32, u32) = (372, 345);
+const DETAILED: (u32, u32) = (372, 375);
 const BANNER: (u32, u32) = (440, 64);
 
 fn box_size(logical: (u32, u32), scale: f32) -> (u32, u32) {
@@ -751,6 +763,10 @@ struct Snapshot {
     /// buffers, ray tracing BVH]` (the rest of the usage is the driver's and other
     /// allocations nobody counts).
     vram_split: Option<[u64; 4]>,
+    /// The console profile the title runs as.
+    series_s: bool,
+    /// Host pipelines queued and not made yet.
+    compiling: u64,
     draws: Option<f64>,
     dropped: Option<f64>,
     refused: Option<f64>,
@@ -823,7 +839,7 @@ fn fg_label(s: &Snapshot) -> (String, [u8; 3]) {
     let name = |v: u8| if v >= 4 { "FG 4 ML" } else { "FG 3" };
     match (s.fg_loaded, s.fg_active) {
         (0, _) => ("Off".to_owned(), MUTED),
-        (v, true) => (format!("{} on", name(v)), CELESTE),
+        (v, true) => (format!("{} on", name(v)), ACCENT),
         (v, false) => (format!("{} waiting", name(v)), MUTED),
     }
 }
@@ -858,7 +874,7 @@ fn graph(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, history: &[f32], guides
         let ms = history[i];
         let yv = to_y(ms);
         let (a, b) = last.map_or((yv, yv), |l| (l.min(yv), l.max(yv)));
-        let color = if ms > 50.0 { WARN } else { CELESTE };
+        let color = if ms > 50.0 { WARN } else { ACCENT };
         for py in a.floor() as usize..=b.ceil() as usize {
             c.blend(x as usize + col, py, color, 255, 1.0);
         }
@@ -870,10 +886,10 @@ fn graph(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, history: &[f32], guides
 fn header(c: &mut Canvas, t: &mut Text, k: f32, w: f32) {
     let sun = 5.0 * k;
     c.rounded(12.0 * k, 12.0 * k, sun * 2.0, sun * 2.0, sun, SUN, 255);
-    let x = t.draw(c, 30.0 * k, 7.0 * k, 15.0 * k, 700, CELESTE, "ASAP");
+    let x = t.draw(c, 30.0 * k, 7.0 * k, 15.0 * k, 700, ACCENT, "ASAP");
     t.draw(c, x + 7.0 * k, 9.5 * k, 11.0 * k, 400, MUTED, "Performance Monitor");
     // A thin celeste rule under the header.
-    c.fill((12.0 * k) as u32, (28.0 * k) as u32, (w - 24.0 * k) as u32, k.max(1.0) as u32, CELESTE_SOFT, 120);
+    c.fill((12.0 * k) as u32, (28.0 * k) as u32, (w - 24.0 * k) as u32, k.max(1.0) as u32, ACCENT_SOFT, 120);
 }
 
 /// Label on the left, value right-aligned at `right`.
@@ -895,15 +911,15 @@ fn paint_compact(s: &Snapshot, t: &mut Text, k: f32) -> Canvas {
     let w = c.w as f32;
     header(&mut c, t, k, w);
     // The output rate, large; native, generated and the 1% low beside it.
-    let x = t.draw(&mut c, 14.0 * k, 32.0 * k, 34.0 * k, 700, WHITE, &fps_text(s.stats.output_fps));
-    t.draw(&mut c, x + 4.0 * k, 52.0 * k, 11.0 * k, 600, MUTED, "FPS");
+    let x = t.draw(&mut c, 14.0 * k, 32.0 * k, 34.0 * k, 700, CREAM, &fps_text(s.stats.output_fps));
+    t.draw(&mut c, x + 4.0 * k, 52.0 * k, 11.0 * k, 600, MUTED, "FPS shown");
     let (cx, right) = (150.0 * k, w - 14.0 * k);
-    row(&mut c, t, k, cx, right, 34.0 * k, "Native", &fps_text(s.stats.native_fps), WHITE);
+    row(&mut c, t, k, cx, right, 34.0 * k, "Render", &fps_text(s.stats.native_fps), CREAM);
     let generated = if s.fg_loaded == 0 { NA.to_owned() } else { fps_text(s.stats.generated_fps).replace(NA, "0") };
-    row(&mut c, t, k, cx, right, 49.0 * k, "Generated", &generated, if s.fg_active { CELESTE } else { MUTED });
-    row(&mut c, t, k, cx, right, 64.0 * k, "1% low", &fps_text(s.stats.low1_fps), WHITE);
+    row(&mut c, t, k, cx, right, 49.0 * k, "Frame Gen", &generated, if s.fg_active { ACCENT } else { MUTED });
+    row(&mut c, t, k, cx, right, 64.0 * k, "1% low", &fps_text(s.stats.low1_fps), CREAM);
     // Frame time and its line.
-    t.draw(&mut c, 14.0 * k, 84.0 * k, 12.0 * k, 600, WHITE, &ms_text(s.stats.avg_ms));
+    t.draw(&mut c, 14.0 * k, 84.0 * k, 12.0 * k, 600, CREAM, &ms_text(s.stats.avg_ms));
     graph(&mut c, 76.0 * k, 84.0 * k, w - 90.0 * k, 18.0 * k, &s.history_ms, false);
     c
 }
@@ -913,17 +929,17 @@ fn paint_detailed(s: &Snapshot, t: &mut Text, k: f32) -> Canvas {
     let w = c.w as f32;
     header(&mut c, t, k, w);
     let (l, r) = (14.0 * k, w - 14.0 * k);
-    let x = t.draw(&mut c, l, 32.0 * k, 34.0 * k, 700, WHITE, &fps_text(s.stats.output_fps));
-    t.draw(&mut c, x + 4.0 * k, 52.0 * k, 11.0 * k, 600, MUTED, "FPS output");
+    let x = t.draw(&mut c, l, 32.0 * k, 34.0 * k, 700, CREAM, &fps_text(s.stats.output_fps));
+    t.draw(&mut c, x + 4.0 * k, 52.0 * k, 11.0 * k, 600, MUTED, "FPS presented");
     let cx = 196.0 * k;
-    row(&mut c, t, k, cx, r, 34.0 * k, "Native", &fps_text(s.stats.native_fps), WHITE);
+    row(&mut c, t, k, cx, r, 34.0 * k, "Render", &fps_text(s.stats.native_fps), CREAM);
     let generated = if s.fg_loaded == 0 { NA.to_owned() } else { fps_text(s.stats.generated_fps).replace(NA, "0") };
-    row(&mut c, t, k, cx, r, 49.0 * k, "Generated", &generated, if s.fg_active { CELESTE } else { MUTED });
-    row(&mut c, t, k, cx, r, 64.0 * k, "1% / 0.1% low", &format!("{} / {}", fps_text(s.stats.low1_fps), fps_text(s.stats.low01_fps)), WHITE);
+    row(&mut c, t, k, cx, r, 49.0 * k, "Frame Gen", &generated, if s.fg_active { ACCENT } else { MUTED });
+    row(&mut c, t, k, cx, r, 64.0 * k, "1% / 0.1% low", &format!("{} / {}", fps_text(s.stats.low1_fps), fps_text(s.stats.low01_fps)), CREAM);
 
     // Frame times.
     let mut y = 84.0 * k;
-    t.draw(&mut c, l, y, 11.0 * k, 600, CELESTE_SOFT, "FRAMETIME");
+    t.draw(&mut c, l, y, 11.0 * k, 600, ACCENT_SOFT, "FRAMETIME");
     let detail = format!("avg {}  ·  max {}", ms_text(s.stats.avg_ms), ms_text(s.stats.max_ms));
     let dw = t.width(11.0 * k, 400, &detail);
     t.draw(&mut c, r - dw, y, 11.0 * k, 400, MUTED, &detail);
@@ -932,30 +948,30 @@ fn paint_detailed(s: &Snapshot, t: &mut Text, k: f32) -> Canvas {
     y += 52.0 * k;
 
     // System.
-    t.draw(&mut c, l, y, 11.0 * k, 600, CELESTE_SOFT, "SYSTEM");
+    t.draw(&mut c, l, y, 11.0 * k, 600, ACCENT_SOFT, "SYSTEM");
     y += 16.0 * k;
     let cpu = format!("CPU  {}", trunc(&short_name(&s.cpu_name), 18));
     let cpu_value = match (s.cpu_pct, s.cpu_peak_pct) {
         (Some(all), Some(peak)) => format!("{all:.0}%  \u{00b7}  core max {peak:.0}%"),
         (all, _) => pct_text(all),
     };
-    row(&mut c, t, k, l, r, y, &cpu, &cpu_value, WHITE);
+    row(&mut c, t, k, l, r, y, &cpu, &cpu_value, CREAM);
     y += 15.0 * k;
     let gpu = format!("GPU  {}", trunc(&short_name(&s.gpu_name), 22));
-    row(&mut c, t, k, l, r, y, &gpu, &pct_text(s.gpu_busy_pct.map(|v| v as f32)), WHITE);
+    row(&mut c, t, k, l, r, y, &gpu, &pct_text(s.gpu_busy_pct.map(|v| v as f32)), CREAM);
     y += 15.0 * k;
     let ram_label = format!("RAM  {}", trunc(ram_name(), 24));
-    row(&mut c, t, k, l, r, y, &ram_label, &pair_gb(s.sys_ram), WHITE);
+    row(&mut c, t, k, l, r, y, &ram_label, &pair_gb(s.sys_ram), CREAM);
     y += 15.0 * k;
     let process = s.proc_ram.map_or_else(|| NA.to_owned(), |p| format!("{:.1} GB", gib(p)));
-    row(&mut c, t, k, l, r, y, "ASAP process (commit)", &process, WHITE);
+    row(&mut c, t, k, l, r, y, "ASAP process (commit)", &process, CREAM);
     y += 15.0 * k;
     let vram = match (s.vram, s.vram_dedicated) {
         (Some((used, _)), Some(total)) if total > 0 => format!("{:.1} / {:.1} GB", gib(used), gib(total)),
         (Some(v), _) => pair_gb(Some(v)),
         _ => NA.to_owned(),
     };
-    row(&mut c, t, k, l, r, y, "VRAM", &vram, WHITE);
+    row(&mut c, t, k, l, r, y, "VRAM", &vram, CREAM);
     y += 15.0 * k;
     let split = s.vram_split.map_or_else(
         || NA.to_owned(),
@@ -971,15 +987,20 @@ fn paint_detailed(s: &Snapshot, t: &mut Text, k: f32) -> Canvas {
     y += 20.0 * k;
 
     // Rendering.
-    t.draw(&mut c, l, y, 11.0 * k, 600, CELESTE_SOFT, "RENDER");
+    t.draw(&mut c, l, y, 11.0 * k, 600, ACCENT_SOFT, "RENDER");
     y += 16.0 * k;
     let (fsr, internal, output) = render_labels(s);
-    row(&mut c, t, k, l, r, y, "Internal / output", &format!("{internal}  \u{2192}  {output}"), WHITE);
+    row(&mut c, t, k, l, r, y, "Internal / output", &format!("{internal}  \u{2192}  {output}"), CREAM);
     y += 15.0 * k;
-    row(&mut c, t, k, l, r, y, "Upscaler", &fsr, if s.fsr_version > 0 { CELESTE } else { MUTED });
+    row(&mut c, t, k, l, r, y, "Upscaler", &fsr, if s.fsr_version > 0 { ACCENT } else { MUTED });
     y += 15.0 * k;
     let (fg, fg_color) = fg_label(s);
     row(&mut c, t, k, l, r, y, "Frame Generation", &fg, fg_color);
+    y += 15.0 * k;
+    row(&mut c, t, k, l, r, y, "Console profile", if s.series_s { "Series S" } else { "Series X" }, CREAM);
+    y += 15.0 * k;
+    let shaders = if s.compiling > 0 { format!("compiling {}", s.compiling) } else { "ready".to_owned() };
+    row(&mut c, t, k, l, r, y, "Shaders", &shaders, if s.compiling > 0 { WARN } else { MUTED });
     y += 15.0 * k;
     let per = |v: Option<f64>| v.map_or_else(|| NA.to_owned(), |v| format!("{:.0}", v.round()));
     let diag = format!("{} draws · {} dropped · {} cut", per(s.draws), per(s.dropped), per(s.refused));
@@ -993,19 +1014,19 @@ fn paint_detailed(s: &Snapshot, t: &mut Text, k: f32) -> Canvas {
     c
 }
 
-const FAINT_TEXT: [u8; 3] = [96, 106, 120];
+const FAINT_TEXT: [u8; 3] = [110, 100, 88];
 
 /// The banner shown while shaders are compiled in the background.
 fn paint_banner(remaining: u64, peak: u64, t: &mut Text, k: f32) -> Canvas {
     let mut c = card(BANNER, k);
     let w = c.w as f32;
-    t.draw(&mut c, 16.0 * k, 10.0 * k, 14.0 * k, 600, WHITE, &format!("Compiling shaders \u{2014} {remaining} left"));
+    t.draw(&mut c, 16.0 * k, 10.0 * k, 14.0 * k, 600, CREAM, &format!("Compiling shaders \u{2014} {remaining} left"));
     t.draw(&mut c, 16.0 * k, 29.0 * k, 11.0 * k, 400, MUTED, "Frame rate and lighting settle once this is done");
     let (bx, by, bw, bh) = (16.0 * k, 48.0 * k, w - 32.0 * k, 5.0 * k);
     c.rounded(bx, by, bw, bh, bh / 2.0, FAINT, 255);
     let total = peak.max(remaining).max(1);
     let done = total.saturating_sub(remaining) as f32 / total as f32;
-    c.rounded(bx, by, (bw * done).max(bh), bh, bh / 2.0, CELESTE, 255);
+    c.rounded(bx, by, (bw * done).max(bh), bh, bh / 2.0, ACCENT, 255);
     c
 }
 
@@ -1408,6 +1429,8 @@ impl Panel {
             vram: local.map(|s| (s.CurrentUsage, s.Budget)),
             vram_dedicated: dedicated,
             vram_split: local.map(|_| vram_split()),
+            series_s: crate::console::current().is_series_s(),
+            compiling: crate::pipeline::making(),
             draws: measured.then_some(c[10]),
             dropped: measured.then_some(c[8]),
             refused: measured.then_some(refused),
@@ -1463,7 +1486,7 @@ impl Panel {
         if self.text.is_none() {
             self.text = Text::new();
         }
-        let k = ui_scale(height);
+        let k = ui_scale(height) * user_scale();
         let margin = (12.0 * k).round() as u32;
         let Some(blender) = self.blender.as_mut() else { return };
         let Some(pso) = blender.pso(host, format) else {
@@ -1624,6 +1647,10 @@ mod tests {
     #[test]
     fn scale_follows_the_height() {
         assert_eq!(ui_scale(1080), 1.0);
+        assert_eq!(parse_scale(None), 1.0);
+        assert_eq!(parse_scale(Some("1.25")), 1.25);
+        assert_eq!(parse_scale(Some("9")), 1.0);
+        assert_eq!(parse_scale(Some("x")), 1.0);
         assert_eq!(box_size(COMPACT, ui_scale(2160)), (636, 224));
     }
 
@@ -1647,6 +1674,8 @@ mod tests {
             vram: Some((11 << 30, 15 << 30)),
             vram_dedicated: Some(16 << 30),
             vram_split: Some([6 << 30, 2 << 30, 1 << 30, 0]),
+            series_s: true,
+            compiling: 3,
             draws: Some(8900.0),
             dropped: Some(0.0),
             refused: Some(0.0),
