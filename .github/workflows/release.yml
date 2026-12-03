@@ -1,0 +1,139 @@
+name: Release
+
+# Builds the real Windows x64 release of ASAP (asap.exe with the D3D12 Agility runtime), runs the
+# tests and the smoke checks, packages ASAP-v<version>-Windows-x64-AMD.zip with its SHA-256, and,
+# for a v* tag, publishes it as a GitHub pre-release. Run by hand (Actions > Release > Run workflow)
+# to get the package as a build artifact without publishing anything.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build, test and package (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+
+      # The version and components pinned in rust-toolchain.toml (1.98.1, x86_64-pc-windows-msvc).
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc -Vv
+          cargo -V
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+
+      - name: Version from Cargo.toml
+        id: version
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ('${{ github.ref_type }}' -eq 'tag' -and '${{ github.ref_name }}' -ne "v$v") {
+            throw "tag ${{ github.ref_name }} does not match the workspace version $v"
+          }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      # Microsoft's D3D12 Agility runtime (redistributable), from nuget.org at a pinned SHA-512.
+      - name: D3D12 Agility runtime
+        run: cargo xtask agility
+
+      - name: Asset policy
+        run: cargo xtask policy
+
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Release build
+        run: cargo build --release --locked -p jaxe
+
+      # Unit and integration tests, including the loader's homebrew probe title
+      # (tests/fixtures/hle-probe, our own stand-in built by the tests).
+      - name: Tests
+        run: cargo test --workspace --locked
+
+      - name: Smoke checks of asap.exe
+        shell: pwsh
+        run: |
+          $exe = 'target\release\asap.exe'
+          $v = & $exe --version
+          "asap --version: $v"
+          if ($LASTEXITCODE -ne 0 -or $v -notmatch '${{ steps.version.outputs.version }}' -or $v -notmatch 'AMD Experimental') { throw "unexpected --version output" }
+          & $exe --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw '--help failed' }
+          $info = (Get-Item $exe).VersionInfo
+          "ProductName=$($info.ProductName) FileVersion=$($info.FileVersion) Description=$($info.FileDescription)"
+          if ($info.ProductName -ne 'ASAP') { throw 'asap.exe has no ASAP version resource' }
+          Add-Type -AssemblyName System.Drawing
+          $icon = [System.Drawing.Icon]::ExtractAssociatedIcon((Resolve-Path $exe))
+          "icon: $($icon.Width)x$($icon.Height)"
+          # The executable names the Agility runtime (exports D3D12SDKVersion / D3D12SDKPath).
+          $bytes = [IO.File]::ReadAllBytes((Resolve-Path $exe))
+          $text = [Text.Encoding]::ASCII.GetString($bytes)
+          if (-not $text.Contains('D3D12SDKVersion')) { throw 'asap.exe does not export D3D12SDKVersion' }
+          # Imports a clean Windows install has: list them for the record.
+          $vcruntime = $text.Contains('VCRUNTIME140.dll')
+          "links VCRUNTIME140.dll: $vcruntime"
+
+      - name: Launcher script parses (Windows PowerShell 5.1 and PowerShell 7)
+        shell: pwsh
+        run: |
+          $check = {
+            param($path)
+            $tokens = $null; $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
+            if ($errors) { $errors | ForEach-Object { "$($_.Extent.StartLineNumber): $($_.Message)" }; exit 1 }
+          }
+          foreach ($f in 'release\asap.ps1', 'release\package.ps1') {
+            $full = (Resolve-Path $f).Path
+            & $check $full
+            powershell -NoProfile -Command "`$t=`$null; `$e=`$null; [void][System.Management.Automation.Language.Parser]::ParseFile('$full', [ref]`$t, [ref]`$e); if (`$e) { `$e | ForEach-Object { `$_.Message }; exit 1 }"
+            if ($LASTEXITCODE -ne 0) { throw "$f does not parse in Windows PowerShell 5.1" }
+            "$f parses"
+          }
+
+      - name: Package
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File release\package.ps1 -Version ${{ steps.version.outputs.version }} -Out dist
+
+      - name: Packaged asap.exe runs
+        shell: pwsh
+        run: |
+          $dir = 'dist\ASAP-v${{ steps.version.outputs.version }}-Windows-x64-AMD'
+          & "$dir\asap.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw 'the packaged asap.exe does not start' }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ASAP-v${{ steps.version.outputs.version }}-Windows-x64-AMD
+          path: |
+            dist/ASAP-v${{ steps.version.outputs.version }}-Windows-x64-AMD.zip
+            dist/ASAP-v${{ steps.version.outputs.version }}-Windows-x64-AMD.zip.sha256
+          if-no-files-found: error
+
+      # Only for a v* tag. Marked as a pre-release: it has not been verified on AMD hardware by CI.
+      - name: Publish the pre-release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ASAP v${{ steps.version.outputs.version }} — AMD Experimental
+          body_path: docs/release-notes-v${{ steps.version.outputs.version }}.md
+          prerelease: true
+          files: |
+            dist/ASAP-v${{ steps.version.outputs.version }}-Windows-x64-AMD.zip
+            dist/ASAP-v${{ steps.version.outputs.version }}-Windows-x64-AMD.zip.sha256
