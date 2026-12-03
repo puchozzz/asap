@@ -50,10 +50,11 @@ pub(crate) fn start(base: usize) {
         let _ = std::thread::Builder::new().name("jaxe-lod-scale".into()).spawn(move || loop {
             std::thread::sleep(Duration::from_secs(1));
             // 0 (or garbage) until the title has set its own scale: leave it.
-            if let Some(now) = read(at).filter(|v| v.is_finite() && *v > 0.0 && *v <= 8.0) {
-                if (now - want).abs() > 1e-4 && write(at, want) {
-                    tracing::info!("LOD scale set to {want} (the title had {now})");
-                }
+            if let Some(now) = read(at).filter(|v| v.is_finite() && *v > 0.0 && *v <= 8.0)
+                && (now - want).abs() > 1e-4
+                && write(at, want)
+            {
+                tracing::info!("LOD scale set to {want} (the title had {now})");
             }
         });
     });

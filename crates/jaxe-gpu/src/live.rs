@@ -322,6 +322,7 @@ mod tests {
         assert_eq!(at(0, 6), 5, "same generation: kept, as a OnceLock");
         assert_eq!(at(1, 7), 7, "after a bump: worked out again");
         assert_eq!(at(1, 8), 7);
+        #[allow(clippy::drop_non_drop)] // ends the closure's borrow of `calls`
         drop(at);
         assert_eq!(calls, 2);
         // Off (JAXE_LIVE unset in tests): the generation stays 0 whatever changes.

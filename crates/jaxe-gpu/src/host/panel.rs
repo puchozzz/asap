@@ -169,7 +169,7 @@ fn ui_scale(height: u32) -> f32 {
 
 /// Logical box sizes (at 1080p).
 const COMPACT: (u32, u32) = (318, 112);
-const DETAILED: (u32, u32) = (372, 330);
+const DETAILED: (u32, u32) = (372, 345);
 const BANNER: (u32, u32) = (440, 64);
 
 fn box_size(logical: (u32, u32), scale: f32) -> (u32, u32) {
@@ -745,9 +745,25 @@ struct Snapshot {
     sys_ram: Option<(u64, u64)>,
     vram: Option<(u64, u64)>,
     vram_dedicated: Option<u64>,
+    /// What the runtime itself holds in local VRAM: `[textures, render targets,
+    /// buffers, ray tracing BVH]` (the rest of the usage is the driver's and other
+    /// allocations nobody counts).
+    vram_split: Option<[u64; 4]>,
     draws: Option<f64>,
     dropped: Option<f64>,
     refused: Option<f64>,
+}
+
+/// The runtime's own local-VRAM use, by kind (the same counters JAXE's HUD summed).
+fn vram_split() -> [u64; 4] {
+    use std::sync::atomic::Ordering;
+    let all_tex = crate::resource::HOST_TEXTURES[1].load(Ordering::Relaxed);
+    let filled_tex = crate::resource::KINDS[1].load(Ordering::Relaxed);
+    let targets = all_tex.saturating_sub(filled_tex);
+    let pool = crate::pool::memory()[0] << 20;
+    let textures = filled_tex.max(pool) + crate::tiles::given_total();
+    let [buffers, bvh] = crate::shadow::vram_breakdown();
+    [textures, targets, buffers, bvh]
 }
 
 fn gib(bytes: u64) -> f64 {
@@ -934,6 +950,18 @@ fn paint_detailed(s: &Snapshot, t: &mut Text, k: f32) -> Canvas {
         _ => NA.to_owned(),
     };
     row(&mut c, t, k, l, r, y, "VRAM", &vram, WHITE);
+    y += 15.0 * k;
+    let split = s.vram_split.map_or_else(
+        || NA.to_owned(),
+        |[tex, rt, buf, bvh]| {
+            let mut text = format!("tex {:.1} · RT {:.1} · buf {:.1}", gib(tex), gib(rt), gib(buf));
+            if bvh > 0 {
+                text += &format!(" · BVH {:.1}", gib(bvh));
+            }
+            text + " GB"
+        },
+    );
+    row(&mut c, t, k, l, r, y, "  of which", &split, MUTED);
     y += 20.0 * k;
 
     // Rendering.
@@ -1333,6 +1361,7 @@ impl Panel {
             sys_ram: (sys_total > 0).then_some((sys_used, sys_total)),
             vram: local.map(|s| (s.CurrentUsage, s.Budget)),
             vram_dedicated: dedicated,
+            vram_split: local.map(|_| vram_split()),
             draws: measured.then_some(c[10]),
             dropped: measured.then_some(c[8]),
             refused: measured.then_some(refused),
@@ -1570,6 +1599,7 @@ mod tests {
             sys_ram: Some((14 << 30, 32 << 30)),
             vram: Some((11 << 30, 15 << 30)),
             vram_dedicated: Some(16 << 30),
+            vram_split: Some([6 << 30, 2 << 30, 1 << 30, 0]),
             draws: Some(8900.0),
             dropped: Some(0.0),
             refused: Some(0.0),

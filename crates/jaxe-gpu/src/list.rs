@@ -2069,6 +2069,7 @@ extern "system" fn draw(_: This) {
 /// shortcut: signatures that change root arguments are dropped (logged
 /// once per signature).
 #[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn execute_indirect_with_state(
     host: &crate::host::HostList,
     state: &mut crate::draw::State,
