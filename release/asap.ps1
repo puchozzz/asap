@@ -373,7 +373,7 @@ function Set-GameEnv($s, $tier) {
     # ASAP_* values win over JAXE_* in asap.exe: stale ones from the user's environment are cleared too.
     Get-ChildItem env: | Where-Object Name -match '^(ASAP|JAXE|MIMALLOC)_' | ForEach-Object { Remove-Item "env:$($_.Name)" }
     $env:JAXE_GAME_DIR = $s.GameDir
-    $env:JAXE_CACHE_DIR = "$Root\cache"; $env:JAXE_DATA_DIR = "$Root\data"; $env:JAXE_FIDELITYFX_DIR = "$Root\fidelityfx"
+    $env:JAXE_CACHE_DIR = "$Root\cache"; $env:JAXE_DATA_DIR = "$Root\data"; $env:JAXE_FIDELITYFX_DIR = Get-FfxDir
     $env:JAXE_LOG = 'info'
     foreach ($m in @($Base, $tier.Env)) { foreach ($k in $m.Keys) { Set-Item "env:$k" ([string]$m[$k]) } }
 }
@@ -718,7 +718,8 @@ function Get-SessionReport {
     $out -join "`r`n"
 }
 function Get-SystemReport($hw, $s) {
-    $ffx = if (Test-Path -LiteralPath "$Root\fidelityfx") { (Get-ChildItem -LiteralPath "$Root\fidelityfx" -Filter '*.dll' -ErrorAction SilentlyContinue | ForEach-Object Name) -join ', ' } else { 'carpeta fidelityfx ausente' }
+    $ffx = (Get-FfxInventory | ForEach-Object { "$($_.Name) $($_.Version) [$($_.Signature)] sha256=$($_.Sha256.Substring(0, 16))" }) -join '; '
+    if (-not $ffx) { $ffx = "ninguna DLL en $(Get-FfxDir)" } else { $ffx = "$(Get-FfxDir): $ffx" }
     $t = Get-Tier $hw $s
     $caps = if ($hw.Caps) { $hw.Caps | ConvertTo-Json -Compress } else { 'N/A (asap.exe hardware no respondió)' }
     @("ASAP $AsapVersion ($([IO.Path]::GetFileName($Exe)), launcher $Version)",
@@ -780,7 +781,7 @@ function Get-FileProblems {
     $p = @()
     if (-not (Test-Path -LiteralPath $Exe)) { $p += 'Falta asap.exe (algunos antivirus lo ponen en cuarentena).' }
     if (-not (Test-Path -LiteralPath "$Root\D3D12\D3D12Core.dll")) { $p += 'Falta D3D12\D3D12Core.dll (runtime Agility): en Windows 10 no se dibuja nada sin él.' }
-    if (-not @(Get-ChildItem -LiteralPath "$Root\fidelityfx" -Filter 'amd_fidelityfx*.dll' -ErrorAction SilentlyContinue)) { $p += 'Sin DLL de FidelityFX en fidelityfx\: FSR y Frame Generation de PC no van a cargar (el escalador propio del juego sí).' }
+    if (-not (Test-Path -LiteralPath (Join-Path (Get-FfxDir) $FfxUpscaler))) { $p += 'Sin FidelityFX: FSR y Frame Generation de PC no van a cargar (el escalador propio del juego sí). Importalo en FSR y Frame Gen → Dependencias.' }
     $p
 }
 # Pipeline cache state for the Shaders page.
@@ -801,8 +802,8 @@ function Get-ShaderCacheText {
 }
 # What FidelityFX this PC can run, said plainly (the runtime checks again and logs what it picked).
 function Get-FfxText($hw) {
-    $dlls = @(Get-ChildItem -LiteralPath "$Root\fidelityfx" -Filter 'amd_fidelityfx*.dll' -ErrorAction SilentlyContinue)
-    $have = if ($dlls) { "DLL de FidelityFX: $($dlls.Count) en fidelityfx\." } else { 'Sin DLL de FidelityFX en fidelityfx\: FSR y Frame Generation de PC no cargan.' }
+    $dlls = @(Get-FfxInventory)
+    $have = if ($dlls) { "DLL de FidelityFX: $($dlls.Count) en $(Get-FfxDir)." } else { 'Sin DLL de FidelityFX: FSR y Frame Generation de PC no cargan (importalas abajo).' }
     $rows = @(
         "FSR 2: no implementado en ASAP (la integración usa los proveedores FSR 3.1 y 4.1.2 del SDK).",
         "FSR 3.1: cualquier GPU D3D12 con las DLL del SDK.",
@@ -812,6 +813,86 @@ function Get-FfxText($hw) {
         $(if ($hw.Gen -eq 'RDNA4') { 'Frame Generation 4 (ML): disponible en RX 9000.' } else { "Frame Generation 4 (ML): no disponible en $($hw.Gen) (el driver sólo la ofrece en RX 9000); se usa FG 3." })
     )
     ($rows -join "`r`n") + "`r`n" + $have
+}
+
+# ---------- FidelityFX dependencies ----------
+# The PC FidelityFX DLLs (AMD FidelityFX SDK, MIT) are not in the package. ASAP keeps them in a store of
+# its own that every ASAP version finds (%LOCALAPPDATA%\ASAP\fidelityfx); a fidelityfx\ folder beside
+# asap.exe that holds them still wins (JAXE's layout). A DLL is imported only when Windows reports a valid
+# Authenticode signature by Advanced Micro Devices: whatever folder or ZIP it comes from, it is AMD's file.
+$FfxStore = Join-Path $env:LOCALAPPDATA 'ASAP\fidelityfx'
+$FfxUpscaler = 'amd_fidelityfx_upscaler_dx12.dll'
+$FfxFrameGen = 'amd_fidelityfx_framegeneration_dx12.dll'
+$FfxSdkPage = 'https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases'
+# Where the run takes them from: beside asap.exe if there, else the shared store.
+function Get-FfxDir {
+    $local = Join-Path $Root 'fidelityfx'
+    if (Test-Path -LiteralPath (Join-Path $local $FfxUpscaler)) { return $local }
+    if (Test-Path -LiteralPath (Join-Path $FfxStore $FfxUpscaler)) { return $FfxStore }
+    $local
+}
+# Name, version, signature state and SHA-256 of one DLL.
+function Test-FfxDll($path) {
+    $item = Get-Item -LiteralPath $path
+    $sig = try { Get-AuthenticodeSignature -LiteralPath $path } catch { $null }
+    $signer = if ($sig -and $sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '' }
+    $amd = $sig -and $sig.Status -eq 'Valid' -and $signer -match 'Advanced Micro Devices'
+    [pscustomobject]@{
+        Name = $item.Name; Path = $item.FullName
+        Version = $(if ($item.VersionInfo.FileVersion) { $item.VersionInfo.FileVersion.Trim() } else { '?' })
+        Signature = $(if ($amd) { 'firmada por AMD' } elseif ($sig) { "firma: $($sig.Status)" } else { 'sin firma' })
+        Trusted = [bool]$amd
+        Sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+}
+function Get-FfxInventory {
+    $dir = Get-FfxDir
+    if (-not (Test-Path -LiteralPath $dir)) { return @() }
+    @(Get-ChildItem -LiteralPath $dir -Filter 'amd_fidelityfx_*.dll' -ErrorAction SilentlyContinue | ForEach-Object { Test-FfxDll $_.FullName })
+}
+# Copies the AMD-signed FidelityFX DX12 DLLs found under $from into the store. Returns what was done.
+function Import-FfxFrom($from) {
+    $found = @(Get-ChildItem -LiteralPath $from -Recurse -Filter 'amd_fidelityfx_*_dx12.dll' -ErrorAction SilentlyContinue)
+    if (-not $found) { return "No hay DLL de FidelityFX para DX12 (amd_fidelityfx_*_dx12.dll) en $from." }
+    New-Item -ItemType Directory -Force $FfxStore | Out-Null
+    $done = New-Object Collections.Generic.List[string]
+    # The newest file version of each name, among the signed ones.
+    foreach ($group in ($found | Group-Object Name)) {
+        $checked = @($group.Group | ForEach-Object { Test-FfxDll $_.FullName })
+        $ok = @($checked | Where-Object Trusted)
+        if (-not $ok) { $done.Add("RECHAZADA $($group.Name): $($checked[0].Signature) (sólo se aceptan DLL firmadas por AMD)"); continue }
+        $best = $ok | Sort-Object { try { [version]($_.Version -replace '[^0-9.].*$', '') } catch { [version]'0.0' } } -Descending | Select-Object -First 1
+        Copy-Item -LiteralPath $best.Path -Destination (Join-Path $FfxStore $best.Name) -Force
+        $done.Add("importada $($best.Name) $($best.Version) (firmada por AMD)")
+    }
+    $done -join "`r`n"
+}
+function Import-FfxZip($zip) {
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) "asap-ffx-$PID-$(Get-Random)"
+    try { Expand-Archive -LiteralPath $zip -DestinationPath $tmp -Force; Import-FfxFrom $tmp }
+    finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+}
+# fidelityfx\ folders of other ASAP / JAXE releases beside this one (unpacked next to each other).
+function Find-FfxInstalls {
+    @(Get-ChildItem -LiteralPath (Split-Path $Root) -Directory -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $Root } |
+        ForEach-Object { Join-Path $_.FullName 'fidelityfx' } | Where-Object { Test-Path -LiteralPath (Join-Path $_ $FfxUpscaler) })
+}
+function Get-FfxStatusText($hw) {
+    $inv = @(Get-FfxInventory)
+    $lines = New-Object Collections.Generic.List[string]
+    $lines.Add("Carpeta en uso: $(Get-FfxDir)$(if ((Get-FfxDir) -eq $FfxStore) { '  (almacén compartido de ASAP)' })")
+    foreach ($need in $FfxUpscaler, $FfxFrameGen) {
+        $d = $inv | Where-Object Name -eq $need
+        $what = if ($need -eq $FfxUpscaler) { 'FSR (escalador)' } else { 'Frame Generation' }
+        $lines.Add($(if ($d) { "OK  $what`: $($d.Name) $($d.Version), $($d.Signature)$(if (-not $d.Trusted) { ' ← no verificada' })" } else { "FALTA  $what`: $need" }))
+    }
+    $lines.Add($(switch ($hw.Gen) {
+        'RDNA2' { 'RDNA 2: corre FSR 3.1 y Frame Generation 3 de estas DLL. FSR 4 sólo si el driver lo ofrece (el runtime vuelve a FSR 3.1 y lo dice); Frame Generation 4 no.' }
+        'RDNA3' { 'RDNA 3: FSR 3.1 y Frame Generation 3; FSR 4 sólo si el driver lo ofrece; Frame Generation 4 no.' }
+        'RDNA4' { 'RDNA 4: FSR 4 y Frame Generation 4 (del driver), y FSR 3.1.' }
+        default { 'GPU no reconocida: FSR 3.1 si el driver lo admite.' }
+    }))
+    $lines -join "`r`n"
 }
 
 # ---------- benchmark ----------
@@ -1074,6 +1155,13 @@ function Invoke-SelfTest {
     $tm = Measure-Telemetry "$tmp\t.jsonl"
     Check 'telemetry averages' ($tm.cpu_pct_avg -eq 25 -and $tm.cpu_peak_core_pct_avg -eq 95 -and $tm.gpu_busy_pct_avg -eq 60)
     Check 'telemetry peaks' ($tm.vram_used_bytes_max -eq 3000 -and $tm.seconds_compiling_pipelines -eq 1 -and $tm.render_size -eq '1280x720')
+    # FidelityFX: an unsigned file is refused, the store is used when nothing is beside asap.exe.
+    $fake = Join-Path $tmp 'ffx'; New-Item -ItemType Directory -Force $fake | Out-Null
+    [IO.File]::WriteAllBytes((Join-Path $fake 'amd_fidelityfx_upscaler_dx12.dll'), [byte[]](77, 90, 0, 0))
+    $script:FfxStore = Join-Path $tmp 'store'
+    $r = Import-FfxFrom $fake
+    Check 'unsigned FidelityFX DLL refused' ($r -match 'RECHAZADA' -and -not (Test-Path -LiteralPath (Join-Path $script:FfxStore 'amd_fidelityfx_upscaler_dx12.dll')))
+    Check 'no FidelityFX anywhere: the folder beside asap.exe is named' ((Get-FfxDir) -eq (Join-Path $Root 'fidelityfx') -or (Test-Path -LiteralPath (Join-Path $Root 'fidelityfx\amd_fidelityfx_upscaler_dx12.dll')))
     Remove-Item -LiteralPath $tmp -Recurse -Force
     if ($fails.Count) { $fails | ForEach-Object { "FAIL $_" }; exit 1 }
     'self test passed'
@@ -1288,6 +1376,26 @@ Add-Row $pg ([ref]$y) 'Upscale quality' 'UpscaleQuality' @('Quality', 'Balanced'
 Add-Row $pg ([ref]$y) 'Frame generation' 'FrameGen' @('Off', 'Auto (newest for this card)', 'FSR 3 FG', 'FSR 4 FG') | Out-Null
 $fgNote = New-Note $pg ([ref]$y) '' 44 $Accent
 New-Note $pg ([ref]$y) (Get-FfxText $hw) 130 | Out-Null
+$ffxHead = New-Object Windows.Forms.Label -Property @{ Text = 'Dependencias FidelityFX'; Font = New-Object Drawing.Font('Segoe UI Semibold', 11); ForeColor = $Cream; Location = "0,$y"; AutoSize = $true }
+$pg.Controls.Add($ffxHead); $y += 30
+$ffxNote = New-Note $pg ([ref]$y) (Get-FfxStatusText $hw) 74 $Cream
+function Update-Ffx($msg) { $ffxNote.Text = Get-FfxStatusText $hw; Show-Tier; if ($msg) { Show-Msg $msg | Out-Null } }
+New-Button $pg 0 $y 'Importar carpeta…' {
+    $d = New-Object Windows.Forms.FolderBrowserDialog -Property @{ Description = 'Carpeta con las DLL de FidelityFX (p. ej. signedbin del SDK, o fidelityfx de JAXE)' }
+    if ($d.ShowDialog() -eq 'OK') { Update-Ffx (Import-FfxFrom $d.SelectedPath) }
+} 180 | Out-Null
+New-Button $pg 190 $y 'Importar ZIP del SDK…' {
+    $d = New-Object Windows.Forms.OpenFileDialog -Property @{ Filter = 'ZIP del AMD FidelityFX SDK (*.zip)|*.zip' }
+    if ($d.ShowDialog() -eq 'OK') { Update-Ffx (Import-FfxZip $d.FileName) }
+} 180 | Out-Null
+New-Button $pg 380 $y 'Buscar instalaciones previas' {
+    $found = @(Find-FfxInstalls)
+    if (-not $found) { Show-Msg "No hay carpetas fidelityfx de otras versiones de ASAP / JAXE junto a $Root." | Out-Null; return }
+    Update-Ffx (($found | ForEach-Object { "Desde $_`:`r`n" + (Import-FfxFrom $_) }) -join "`r`n`r`n")
+} 190 | Out-Null
+New-Button $pg 580 $y 'SDK oficial (AMD)' { Start-Process $FfxSdkPage } 170 | Out-Null
+$y += 40
+New-Note $pg ([ref]$y) "Se guardan en $FfxStore, que encuentra cualquier versión de ASAP (no hace falta copiarlas otra vez). Sólo se importan DLL con firma digital válida de Advanced Micro Devices; se muestran su versión y su SHA-256 en el informe técnico." 40 | Out-Null
 
 # --- Shaders ---
 $pg = New-Page 'Shaders'; $y = 44

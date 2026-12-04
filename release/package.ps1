@@ -26,7 +26,7 @@ New-Item -ItemType Directory -Force $Stage, "$Stage\D3D12", "$Stage\fidelityfx",
 
 Copy-Item -LiteralPath $exe -Destination $Stage
 # The diagnostics build (cargo build --profile diag -p jaxe --features diagnostics), when there is one: the
-# launcher's "Diagnóstico GPU" runs it (GPU time per list and pipeline, DRED, frame captures).
+# launcher's "Diagnostico GPU" runs it (GPU time per list and pipeline, DRED, frame captures).
 $diag = 'target\diag\asap.exe'
 if (Test-Path -LiteralPath $diag) { Copy-Item -LiteralPath $diag -Destination "$Stage\asap-diag.exe" }
 Copy-Item -LiteralPath $core -Destination "$Stage\D3D12"
@@ -38,14 +38,17 @@ Set-Content -LiteralPath "$Stage\version.txt" -Value $Version -Encoding ASCII
 @"
 ASAP $Version - AMD FidelityFX
 
-Put the DLLs of the AMD FidelityFX SDK (its signedbin folder: amd_fidelityfx_*.dll) in this folder
-to use FSR 3.1 / FSR 4 and Frame Generation on PC. ASAP loads them from here at run time
-(ASAP_FIDELITYFX_DIR). The launcher (Diagnostico / FSR y Frame Gen) tells whether they are found.
+FSR 3.1 / FSR 4 and Frame Generation on PC need the DLLs of the AMD FidelityFX SDK (MIT), which are
+not in this package. Import them once from the launcher: ASAP Launcher > FSR y Frame Gen >
+Dependencias FidelityFX (from a folder, the SDK's ZIP, or an older ASAP / JAXE folder). Only DLLs with
+a valid Authenticode signature by Advanced Micro Devices are taken. They are kept in
+%LOCALAPPDATA%\ASAP\fidelityfx, where every later ASAP version finds them.
+DLLs put in this folder instead are used first (JAXE's layout).
 
-Coloca aqui las DLL del AMD FidelityFX SDK (carpeta signedbin: amd_fidelityfx_*.dll) para usar
-FSR 3.1 / FSR 4 y Frame Generation de PC. El launcher indica si las encuentra.
+Las DLL del AMD FidelityFX SDK no vienen en el paquete: importalas una vez desde el launcher
+(FSR y Frame Gen > Dependencias FidelityFX). Solo se aceptan DLL firmadas por AMD.
 
-The FidelityFX SDK is AMD's, MIT-licensed: https://gpuopen.com/fidelityfx-sdk/
+Official SDK: https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases
 "@ | Set-Content -LiteralPath "$Stage\fidelityfx\README.txt" -Encoding UTF8
 
 @"
