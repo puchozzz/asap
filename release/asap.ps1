@@ -3,12 +3,12 @@
 # loading screen with the real startup progress, runs the game.
 # Settings live in asap.ini beside this file (jaxe.ini is carried over once); every run writes
 # logs\run-<time>.log, logs\settings-<time>.txt and logs\frametimes-<time>.csv.
-param([switch]$NoGui, [switch]$Warm, [switch]$SelfTest)
+param([switch]$NoGui, [switch]$Warm, [switch]$SelfTest, [switch]$UiTest)
 $ErrorActionPreference = 'Stop'
 # The .cmd starts PowerShell in a visible console with -NoExit, so that if anything fails before the
 # window opens the error stays on screen. Once this script runs, hide that console.
 Add-Type -Namespace asapLauncher -Name Con -MemberDefinition '[DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow(); [DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int c);'
-if (-not $NoGui -and -not $Warm -and -not $SelfTest) { [void][asapLauncher.Con]::ShowWindow([asapLauncher.Con]::GetConsoleWindow(), 0) }
+if (-not $NoGui -and -not $Warm -and -not $SelfTest -and -not $UiTest) { [void][asapLauncher.Con]::ShowWindow([asapLauncher.Con]::GetConsoleWindow(), 0) }
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $Root = $PSScriptRoot
 $Exe = Join-Path $Root 'asap.exe'
@@ -108,7 +108,7 @@ function Get-D3D12Caps($hw) {
 $Defaults = [ordered]@{
     GameDir = ''; Quality = 'Auto'; Resolution = 'Auto'; Console = 'Auto'; Fps = '30'; VSync = 'Off'; RayTracing = 'Off'
     Window = 'Borderless'; Overlay = 'Off'; OverlayMode = 'Compact'; OverlayPos = 'top-right'; OverlayScale = '100'
-    FrametimeLog = 'On'; Telemetry = 'On'; IndirectBudget = 'Auto'
+    FrametimeLog = 'On'; Telemetry = 'On'; IndirectBudget = 'Auto'; Textures = 'Auto'
     Mouse = 'On'; Performance = 'Off'; Upscaler = 'Auto'; UpscaleQuality = 'Quality'; FrameGen = 'Off'; Precompile = 'On'
     AntiLag = 'Off'; Ultrawide = 'Off'; SkipIntro = 'Off'; WorldDetail = 'High'; Profile = 'ASAP Balanced'; Extra = ''
 }
@@ -206,6 +206,15 @@ function Get-Tier($hw, $s, [bool]$NoMod = $false) {
                    $e.JAXE_TEXTURE_STAGE_MB = 64; $e.JAXE_CARD_BUFFERS_MIN_KB = 128; $e.JAXE_CARD_BUFFERS_MB = 768
                    $e.JAXE_CARD_ROOM_FOR_TARGETS_MB = 2048; $e.JAXE_SEGMENT_TIGHT = 85; $e.JAXE_WINDOW_BUDGET_MB = 96
                    $e.JAXE_CARD_WINDOWS_MB = 384; $e.JAXE_CARD_WINDOWS_PERCENT = 65 }
+    }
+    # Texture size (ASAP). JAXE kept every streamed texture at most 1024 px wide even on 16 GB cards with room
+    # to spare. Original: the title's own sizes while the card has room (below 95 % of its VRAM budget; 512 /
+    # 256 px above, as before). Auto: original on 16 GB+ cards at High quality, the quality's cap otherwise.
+    switch ($s.Textures) {
+        'Original' { $e.JAXE_TEXTURE_MAX = 'full' }
+        '1024'     { $e.JAXE_TEXTURE_MAX = 1024 }
+        '512'      { $e.JAXE_TEXTURE_MAX = 512 }
+        default    { if ($q -eq 'High' -and $hw.VramGB -ge 16) { $e.JAXE_TEXTURE_MAX = 'full' } }
     }
     # RAM: every PC gets the lean pools. The game's own memory is backed by a file on the SSD only on
     # PCs under 24 GB (less commit, at the cost of disk reads): on 32 GB it went out to disk and came
@@ -364,7 +373,7 @@ function Set-GameEnv($s, $tier) {
     # ASAP_* values win over JAXE_* in asap.exe: stale ones from the user's environment are cleared too.
     Get-ChildItem env: | Where-Object Name -match '^(ASAP|JAXE|MIMALLOC)_' | ForEach-Object { Remove-Item "env:$($_.Name)" }
     $env:JAXE_GAME_DIR = $s.GameDir
-    $env:JAXE_CACHE_DIR = "$Root\cache"; $env:JAXE_DATA_DIR = "$Root\data"; $env:JAXE_FIDELITYFX_DIR = "$Root\fidelityfx"
+    $env:JAXE_CACHE_DIR = "$Root\cache"; $env:JAXE_DATA_DIR = "$Root\data"; $env:JAXE_FIDELITYFX_DIR = Get-FfxDir
     $env:JAXE_LOG = 'info'
     foreach ($m in @($Base, $tier.Env)) { foreach ($k in $m.Keys) { Set-Item "env:$k" ([string]$m[$k]) } }
 }
@@ -477,7 +486,9 @@ function Use-RunFiles([bool]$on) {
 }
 function Start-AsapProcess($s, $tier) {
     Use-RunFiles $true
-    Start-Process -FilePath $Exe -WorkingDirectory $Root -PassThru -ArgumentList @('run', '--console', $tier.Console, "`"$(Join-Path $s.GameDir $GameExeName)`"", '--execute')
+    # A diagnostics session runs the instrumented build (asap-diag.exe) instead.
+    $run = if ($script:RunExe) { $script:RunExe } else { $Exe }
+    Start-Process -FilePath $run -WorkingDirectory $Root -PassThru -ArgumentList @('run', '--console', $tier.Console, "`"$(Join-Path $s.GameDir $GameExeName)`"", '--execute')
 }
 
 # Without the window (-NoGui): prepare shaders in a console, then start.
@@ -572,14 +583,14 @@ function Check-Update {
 
 # ---------- presets and profiles ----------
 # The settings a preset or profile carries (not the game folder, window placement or advanced switches).
-$ProfileKeys = @('Quality', 'Resolution', 'Console', 'Fps', 'VSync', 'Upscaler', 'UpscaleQuality', 'FrameGen', 'WorldDetail',
+$ProfileKeys = @('Quality', 'Textures', 'Resolution', 'Console', 'Fps', 'VSync', 'Upscaler', 'UpscaleQuality', 'FrameGen', 'WorldDetail',
                  'RayTracing', 'AntiLag', 'Performance', 'Overlay', 'OverlayMode', 'Window', 'Ultrawide')
 # ASAP presets. Each says what it changes before it is applied; none lowers anything without saying so.
 # 'ASAP Custom' changes nothing: it marks the settings as the player's own.
 $Presets = [ordered]@{
     'ASAP Quality' = @{
         Note = 'Fidelidad y estabilidad: calidad Alta, detalle del mundo completo, FSR en Calidad, 30 fps estables, sin Frame Generation.'
-        Set = @{ Quality = 'High'; Console = 'Auto'; Fps = '30'; Upscaler = 'Auto'; UpscaleQuality = 'Quality'; FrameGen = 'Off'
+        Set = @{ Quality = 'High'; Textures = 'Original'; Console = 'Auto'; Fps = '30'; Upscaler = 'Auto'; UpscaleQuality = 'Quality'; FrameGen = 'Off'
                  WorldDetail = 'High'; RayTracing = 'Off'; AntiLag = 'Off'; Performance = 'Off' } }
     'ASAP Balanced' = @{
         Note = 'Recomendado para empezar. Calidad automática según la VRAM, detalle completo, FSR en Calidad, 30 fps, Anti-Lag 2.'
@@ -591,11 +602,11 @@ $Presets = [ordered]@{
                  WorldDetail = 'Balanced'; RayTracing = 'Off'; AntiLag = 'On'; Performance = 'Off' } }
     'ASAP RDNA 2' = @{
         Note = 'Para RX 6000 (RDNA 2): FSR 3.1 (FSR 4 en RDNA 2 es el puerto INT8, más costoso), Calidad, detalle completo, Anti-Lag 2, 30 fps. Basado en las capacidades de RDNA 2; pendiente de validar con el benchmark en una RX 6800 XT.'
-        Set = @{ Quality = 'Auto'; Console = 'Series S'; Fps = '30'; Upscaler = 'FSR 3'; UpscaleQuality = 'Quality'; FrameGen = 'Off'
+        Set = @{ Quality = 'Auto'; Textures = 'Auto'; Console = 'Series S'; Fps = '30'; Upscaler = 'FSR 3'; UpscaleQuality = 'Quality'; FrameGen = 'Off'
                  WorldDetail = 'High'; RayTracing = 'Off'; AntiLag = 'On'; Performance = 'Off' } }
     'ASAP Safe Mode' = @{
         Note = 'Recuperación: el escalador propio del juego (sin DLL de FidelityFX), sin Frame Generation, sin Anti-Lag, sin ultrawide, ventana, Series S, 30 fps. Para descartar problemas.'
-        Set = @{ Quality = 'Auto'; Console = 'Series S'; Fps = '30'; VSync = 'Off'; Upscaler = 'Off'; FrameGen = 'Off'; RayTracing = 'Off'
+        Set = @{ Quality = 'Auto'; Textures = '1024'; Console = 'Series S'; Fps = '30'; VSync = 'Off'; Upscaler = 'Off'; FrameGen = 'Off'; RayTracing = 'Off'
                  AntiLag = 'Off'; Ultrawide = 'Off'; Window = 'Windowed'; Performance = 'Off' } }
     'ASAP Custom' = @{
         Note = 'Tus propios ajustes: no cambia nada, sólo marca la configuración como personalizada.'
@@ -707,7 +718,8 @@ function Get-SessionReport {
     $out -join "`r`n"
 }
 function Get-SystemReport($hw, $s) {
-    $ffx = if (Test-Path -LiteralPath "$Root\fidelityfx") { (Get-ChildItem -LiteralPath "$Root\fidelityfx" -Filter '*.dll' -ErrorAction SilentlyContinue | ForEach-Object Name) -join ', ' } else { 'carpeta fidelityfx ausente' }
+    $ffx = (Get-FfxInventory | ForEach-Object { "$($_.Name) $($_.Version) [$($_.Signature)] sha256=$($_.Sha256.Substring(0, 16))" }) -join '; '
+    if (-not $ffx) { $ffx = "ninguna DLL en $(Get-FfxDir)" } else { $ffx = "$(Get-FfxDir): $ffx" }
     $t = Get-Tier $hw $s
     $caps = if ($hw.Caps) { $hw.Caps | ConvertTo-Json -Compress } else { 'N/A (asap.exe hardware no respondió)' }
     @("ASAP $AsapVersion ($([IO.Path]::GetFileName($Exe)), launcher $Version)",
@@ -734,6 +746,13 @@ function New-TechReport($hw, $s) {
     }
     $log = Get-Newest 'run-*.log'
     if ($log) {
+        # Diagnostics sessions (asap-diag.exe): the card's time by list and by pipeline, slow lists and their
+        # slowest commands, device-removed data, dropped draws by reason, the CPU / memory profile.
+        $diagLines = @((Read-Shared $log.FullName) -split "`r?`n" | Where-Object { $_ -match "the card's time by|slow host list|slow list command|DRED|device removed|dropped by reason|PHASE2|memory in blocks|indirect records a frame ran empty" } | Select-Object -Last 400)
+        if ($diagLines) {
+            $parts.Add(''); $parts.Add("=== GPU time and diagnostics of $($log.Name) (last 400 lines) ===")
+            $diagLines | ForEach-Object { $parts.Add($_) }
+        }
         $parts.Add(''); $parts.Add("=== Warnings and errors of $($log.Name) (first 200) ===")
         (Read-Shared $log.FullName) -split "`r?`n" | Where-Object { $_ -match '\b(WARN|ERROR)\b' } | Select-Object -First 200 | ForEach-Object { $parts.Add($_) }
     }
@@ -762,7 +781,7 @@ function Get-FileProblems {
     $p = @()
     if (-not (Test-Path -LiteralPath $Exe)) { $p += 'Falta asap.exe (algunos antivirus lo ponen en cuarentena).' }
     if (-not (Test-Path -LiteralPath "$Root\D3D12\D3D12Core.dll")) { $p += 'Falta D3D12\D3D12Core.dll (runtime Agility): en Windows 10 no se dibuja nada sin él.' }
-    if (-not @(Get-ChildItem -LiteralPath "$Root\fidelityfx" -Filter 'amd_fidelityfx*.dll' -ErrorAction SilentlyContinue)) { $p += 'Sin DLL de FidelityFX en fidelityfx\: FSR y Frame Generation de PC no van a cargar (el escalador propio del juego sí).' }
+    if (-not (Test-Path -LiteralPath (Join-Path (Get-FfxDir) $FfxUpscaler))) { $p += 'Sin FidelityFX: FSR y Frame Generation de PC no van a cargar (el escalador propio del juego sí). Importalo en FSR y Frame Gen → Dependencias.' }
     $p
 }
 # Pipeline cache state for the Shaders page.
@@ -783,8 +802,8 @@ function Get-ShaderCacheText {
 }
 # What FidelityFX this PC can run, said plainly (the runtime checks again and logs what it picked).
 function Get-FfxText($hw) {
-    $dlls = @(Get-ChildItem -LiteralPath "$Root\fidelityfx" -Filter 'amd_fidelityfx*.dll' -ErrorAction SilentlyContinue)
-    $have = if ($dlls) { "DLL de FidelityFX: $($dlls.Count) en fidelityfx\." } else { 'Sin DLL de FidelityFX en fidelityfx\: FSR y Frame Generation de PC no cargan.' }
+    $dlls = @(Get-FfxInventory)
+    $have = if ($dlls) { "DLL de FidelityFX: $($dlls.Count) en $(Get-FfxDir)." } else { 'Sin DLL de FidelityFX: FSR y Frame Generation de PC no cargan (importalas abajo).' }
     $rows = @(
         "FSR 2: no implementado en ASAP (la integración usa los proveedores FSR 3.1 y 4.1.2 del SDK).",
         "FSR 3.1: cualquier GPU D3D12 con las DLL del SDK.",
@@ -794,6 +813,86 @@ function Get-FfxText($hw) {
         $(if ($hw.Gen -eq 'RDNA4') { 'Frame Generation 4 (ML): disponible en RX 9000.' } else { "Frame Generation 4 (ML): no disponible en $($hw.Gen) (el driver sólo la ofrece en RX 9000); se usa FG 3." })
     )
     ($rows -join "`r`n") + "`r`n" + $have
+}
+
+# ---------- FidelityFX dependencies ----------
+# The PC FidelityFX DLLs (AMD FidelityFX SDK, MIT) are not in the package. ASAP keeps them in a store of
+# its own that every ASAP version finds (%LOCALAPPDATA%\ASAP\fidelityfx); a fidelityfx\ folder beside
+# asap.exe that holds them still wins (JAXE's layout). A DLL is imported only when Windows reports a valid
+# Authenticode signature by Advanced Micro Devices: whatever folder or ZIP it comes from, it is AMD's file.
+$FfxStore = Join-Path $env:LOCALAPPDATA 'ASAP\fidelityfx'
+$FfxUpscaler = 'amd_fidelityfx_upscaler_dx12.dll'
+$FfxFrameGen = 'amd_fidelityfx_framegeneration_dx12.dll'
+$FfxSdkPage = 'https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases'
+# Where the run takes them from: beside asap.exe if there, else the shared store.
+function Get-FfxDir {
+    $local = Join-Path $Root 'fidelityfx'
+    if (Test-Path -LiteralPath (Join-Path $local $FfxUpscaler)) { return $local }
+    if (Test-Path -LiteralPath (Join-Path $FfxStore $FfxUpscaler)) { return $FfxStore }
+    $local
+}
+# Name, version, signature state and SHA-256 of one DLL.
+function Test-FfxDll($path) {
+    $item = Get-Item -LiteralPath $path
+    $sig = try { Get-AuthenticodeSignature -LiteralPath $path } catch { $null }
+    $signer = if ($sig -and $sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '' }
+    $amd = $sig -and $sig.Status -eq 'Valid' -and $signer -match 'Advanced Micro Devices'
+    [pscustomobject]@{
+        Name = $item.Name; Path = $item.FullName
+        Version = $(if ($item.VersionInfo.FileVersion) { $item.VersionInfo.FileVersion.Trim() } else { '?' })
+        Signature = $(if ($amd) { 'firmada por AMD' } elseif ($sig) { "firma: $($sig.Status)" } else { 'sin firma' })
+        Trusted = [bool]$amd
+        Sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+}
+function Get-FfxInventory {
+    $dir = Get-FfxDir
+    if (-not (Test-Path -LiteralPath $dir)) { return @() }
+    @(Get-ChildItem -LiteralPath $dir -Filter 'amd_fidelityfx_*.dll' -ErrorAction SilentlyContinue | ForEach-Object { Test-FfxDll $_.FullName })
+}
+# Copies the AMD-signed FidelityFX DX12 DLLs found under $from into the store. Returns what was done.
+function Import-FfxFrom($from) {
+    $found = @(Get-ChildItem -LiteralPath $from -Recurse -Filter 'amd_fidelityfx_*_dx12.dll' -ErrorAction SilentlyContinue)
+    if (-not $found) { return "No hay DLL de FidelityFX para DX12 (amd_fidelityfx_*_dx12.dll) en $from." }
+    New-Item -ItemType Directory -Force $FfxStore | Out-Null
+    $done = New-Object Collections.Generic.List[string]
+    # The newest file version of each name, among the signed ones.
+    foreach ($group in ($found | Group-Object Name)) {
+        $checked = @($group.Group | ForEach-Object { Test-FfxDll $_.FullName })
+        $ok = @($checked | Where-Object Trusted)
+        if (-not $ok) { $done.Add("RECHAZADA $($group.Name): $($checked[0].Signature) (sólo se aceptan DLL firmadas por AMD)"); continue }
+        $best = $ok | Sort-Object { try { [version]($_.Version -replace '[^0-9.].*$', '') } catch { [version]'0.0' } } -Descending | Select-Object -First 1
+        Copy-Item -LiteralPath $best.Path -Destination (Join-Path $FfxStore $best.Name) -Force
+        $done.Add("importada $($best.Name) $($best.Version) (firmada por AMD)")
+    }
+    $done -join "`r`n"
+}
+function Import-FfxZip($zip) {
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) "asap-ffx-$PID-$(Get-Random)"
+    try { Expand-Archive -LiteralPath $zip -DestinationPath $tmp -Force; Import-FfxFrom $tmp }
+    finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+}
+# fidelityfx\ folders of other ASAP / JAXE releases beside this one (unpacked next to each other).
+function Find-FfxInstalls {
+    @(Get-ChildItem -LiteralPath (Split-Path $Root) -Directory -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $Root } |
+        ForEach-Object { Join-Path $_.FullName 'fidelityfx' } | Where-Object { Test-Path -LiteralPath (Join-Path $_ $FfxUpscaler) })
+}
+function Get-FfxStatusText($hw) {
+    $inv = @(Get-FfxInventory)
+    $lines = New-Object Collections.Generic.List[string]
+    $lines.Add("Carpeta en uso: $(Get-FfxDir)$(if ((Get-FfxDir) -eq $FfxStore) { '  (almacén compartido de ASAP)' })")
+    foreach ($need in $FfxUpscaler, $FfxFrameGen) {
+        $d = $inv | Where-Object Name -eq $need
+        $what = if ($need -eq $FfxUpscaler) { 'FSR (escalador)' } else { 'Frame Generation' }
+        $lines.Add($(if ($d) { "OK  $what`: $($d.Name) $($d.Version), $($d.Signature)$(if (-not $d.Trusted) { ' ← no verificada' })" } else { "FALTA  $what`: $need" }))
+    }
+    $lines.Add($(switch ($hw.Gen) {
+        'RDNA2' { 'RDNA 2: corre FSR 3.1 y Frame Generation 3 de estas DLL. FSR 4 sólo si el driver lo ofrece (el runtime vuelve a FSR 3.1 y lo dice); Frame Generation 4 no.' }
+        'RDNA3' { 'RDNA 3: FSR 3.1 y Frame Generation 3; FSR 4 sólo si el driver lo ofrece; Frame Generation 4 no.' }
+        'RDNA4' { 'RDNA 4: FSR 4 y Frame Generation 4 (del driver), y FSR 3.1.' }
+        default { 'GPU no reconocida: FSR 3.1 si el driver lo admite.' }
+    }))
+    $lines -join "`r`n"
 }
 
 # ---------- benchmark ----------
@@ -925,8 +1024,8 @@ function Paint-Loading($g, $w, $h) {
     $fontName = New-Object Drawing.Font('Segoe UI', 9.75); $fontDetail = New-Object Drawing.Font('Segoe UI', 8.5)
     for ($i = 0; $i -lt $LoadStages.Count; $i++) {
         $state = $L.States[$i]
-        $color = switch ($state) { 'done' { $Muted } 'run' { $Cream } 'fail' { $Warn } 'skip' { $Faint } default { $Faint } }
-        $mark = New-Object Drawing.SolidBrush $(switch ($state) { 'done' { $Accent } 'run' { $Accent } 'fail' { $Warn } default { $Line } })
+        $color = switch ($state) { 'done' { $Muted } 'run' { $Cream } 'fail' { $WarnColor } 'skip' { $Faint } default { $Faint } }
+        $mark = New-Object Drawing.SolidBrush $(switch ($state) { 'done' { $Accent } 'run' { $Accent } 'fail' { $WarnColor } default { $RuleColor } })
         if ($state -eq 'run') {
             # The running stage's dot breathes (activity, not progress).
             $a = [int](140 + 115 * [math]::Abs([math]::Sin($L.Tick / 6.0)))
@@ -942,10 +1041,12 @@ function Paint-Loading($g, $w, $h) {
     }
     $g.DrawString("v$AsapVersion", (New-Object Drawing.Font('Segoe UI', 8)), (New-Object Drawing.SolidBrush $Faint), $w - 180, $h - 22)
 }
-function Show-Loading($s, $hw, $tier) {
+function Show-Loading($s, $hw, $tier, [switch]$DryRun) {
     $steps = New-Object Collections.Generic.List[object]
     $jobs = [math]::Max(2, [int]($hw.Threads * 2 / 3))
-    if ($s.Precompile -ne 'Off') {
+    # (Without a game folder there is nothing to prepare: Test-Ready asks for one before a run, and the UI test
+    # builds this screen without one.)
+    if ($s.Precompile -ne 'Off' -and $s.GameDir) {
         $steps.Add(@{ Stage = 2; Args = @('shaders', "`"$($s.GameDir)\shaders.rpf`"", "`"$(Join-Path $s.GameDir $GameExeName)`"") })
         $steps.Add(@{ Stage = 3; Args = @('warm', '--jobs', "$jobs") })
     }
@@ -954,13 +1055,13 @@ function Show-Loading($s, $hw, $tier) {
                     States = $states; Details = $details; Steps = $steps; Settings = $s; Tier = $tier; Stamp = (Get-Date -Format 'yyyyMMdd-HHmmss') }
     Set-Stage 0 'done' "$($tier.Summary)"
     Set-Stage 1 'done' "$($hw.Gpu) · $($hw.Gen)"
-    if ($s.Precompile -eq 'Off') { Set-Stage 2 'skip'; Set-Stage 3 'skip' }
+    if ($s.Precompile -eq 'Off' -or -not $s.GameDir) { Set-Stage 2 'skip'; Set-Stage 3 'skip' }
     $sp = New-Object Windows.Forms.Form -Property @{ FormBorderStyle = 'None'; StartPosition = 'CenterScreen'; Size = '620,380'; BackColor = $Bg; ShowInTaskbar = $true; Text = 'ASAP' }
     if ($AsapIcon) { $sp.Icon = $AsapIcon }
     $sp.GetType().GetProperty('DoubleBuffered', [Reflection.BindingFlags]'Instance, NonPublic').SetValue($sp, $true, $null)
     $sp.Add_Paint({ param($o, $e) Paint-Loading $e.Graphics $o.ClientSize.Width $o.ClientSize.Height })
     $sp.Add_MouseDown({ if ($_.Button -eq 'Left') { [void][asapLauncher.Ui]::ReleaseCapture(); [void][asapLauncher.Ui]::SendMessage($script:LdForm.Handle, 0xA1, 2, 0) } })
-    $cancel = New-Object Windows.Forms.Label -Property @{ Text = 'Cancelar'; ForeColor = $Muted; AutoSize = $true; Location = '40,348'; Cursor = 'Hand' }
+    $cancel = New-Object Windows.Forms.Label -Property @{ Text = 'Cancelar'; ForeColor = $Muted; AutoSize = $true; Location = '40,348'; Cursor = [Windows.Forms.Cursors]::Hand }
     $cancel.Add_Click({
         $p = $script:Ld.Proc
         if ($p -and -not $p.HasExited) { try { $p.Kill() } catch { } }
@@ -970,21 +1071,22 @@ function Show-Loading($s, $hw, $tier) {
     $sp.Controls.Add($cancel)
     $script:LdTimer = New-Object Windows.Forms.Timer -Property @{ Interval = 100 }
     $script:LdTimer.Add_Tick({ Update-Loading })
-    $sp.Add_Shown({ Step-Loading; $script:LdTimer.Start() })
+    if (-not $DryRun) { $sp.Add_Shown({ Step-Loading; $script:LdTimer.Start() }) }
     $sp.Add_FormClosed({ $script:LdTimer.Stop(); $script:LdTimer.Dispose(); if ($script:Bench) { $script:Bench.Made = $script:Ld.Made } })
     $script:LdForm = $sp
     # The main window is a modal dialog: hiding it would end it, so it is minimized while the game starts.
+    if ($DryRun) { return $sp }
     $f.WindowState = 'Minimized'
     $sp.Show()
 }
 # The game ended with an error (or before its first frame): what happened, the log's last errors, and a way out.
-function Show-CrashDialog($code, $early) {
+function Show-CrashDialog($code, $early, [switch]$DryRun) {
     $log = $script:RunFiles.JAXE_LOG_FILE
     $tail = if ($log -and (Test-Path -LiteralPath $log)) {
         @((Read-Shared $log) -split "`r?`n" | Where-Object { $_ -match '\b(WARN|ERROR)\b|panic|error' } | Select-Object -Last 40) -join "`r`n"
     } else { '(sin log)' }
     $crash = "$Root\logs\crash-$($script:RunStamp).txt"
-    @("ASAP $AsapVersion - el juego terminó con código $code$(if ($early) { ' antes del primer cuadro' })", "Log: $log", '', $tail) | Set-Content -LiteralPath $crash -Encoding UTF8
+    if (-not $DryRun) { @("ASAP $AsapVersion - el juego terminó con código $code$(if ($early) { ' antes del primer cuadro' })", "Log: $log", '', $tail) | Set-Content -LiteralPath $crash -Encoding UTF8 }
     $d = New-Object Windows.Forms.Form -Property @{ Text = 'ASAP - error'; Size = '760,520'; StartPosition = 'CenterScreen'; BackColor = $Bg; ForeColor = $Cream; Font = $UiFont; FormBorderStyle = 'FixedDialog'; MaximizeBox = $false }
     $head = New-Object Windows.Forms.Label -Property @{ Text = "El juego se cerró$(if ($early) { ' durante el inicio' }) (código $code).`r`nAbajo, los últimos avisos y errores del log. Guardado en logs\$([IO.Path]::GetFileName($crash))."; Location = '16,12'; Size = '720,44'; ForeColor = $Cream }
     $box = New-Object Windows.Forms.TextBox -Property @{ Multiline = $true; ReadOnly = $true; ScrollBars = 'Both'; WordWrap = $false; Location = '16,60'; Size = '712,340'; BackColor = $Card; ForeColor = $Cream; Font = New-Object Drawing.Font('Consolas', 8.5); Text = $tail }
@@ -995,8 +1097,9 @@ function Show-CrashDialog($code, $early) {
                      @('Iniciar en modo seguro', { $d.Close(); Start-SafeMode }),
                      @('Cerrar', { $d.Close() }))) {
         $bt = New-Object Windows.Forms.Button -Property @{ Text = $b[0]; Location = "$x,416"; Size = '170,34'; FlatStyle = 'Flat'; BackColor = $Card; ForeColor = $Cream }
-        $bt.FlatAppearance.BorderColor = $Line; $bt.Add_Click($b[1]); $d.Controls.Add($bt); $x += 178
+        $bt.FlatAppearance.BorderColor = $RuleColor; $bt.Add_Click($b[1]); $d.Controls.Add($bt); $x += 178
     }
+    if ($DryRun) { return $d }
     [void]$d.ShowDialog()
 }
 
@@ -1019,6 +1122,9 @@ function Invoke-SelfTest {
     $t = [ordered]@{}; foreach ($k in $Defaults.Keys) { $t[$k] = $Defaults[$k] }
     $tier = Get-Tier $rdna2 $t $true
     Check 'defaults keep full world detail' ($tier.Env.JAXE_LOD_SCALE -eq '1.0')
+    Check 'defaults keep the title''s texture sizes on a 16 GB card' ($tier.Env.JAXE_TEXTURE_MAX -eq 'full')
+    $small = [pscustomobject]@{ Gpu = 'AMD Radeon RX 6600'; Gen = 'RDNA2'; VramGB = 8; RamGB = 16; Threads = 12; Cpu = 'x'; Driver = 'x'; Os = 'x'; Caps = $null; Warning = '' }
+    Check '8 GB card keeps a texture cap' ((Get-Tier $small $t $true).Env.JAXE_TEXTURE_MAX -eq 512)
     Check 'defaults keep FSR at Quality' ($tier.Env.JAXE_FSR_4K -eq 'quality')
     Check 'Auto upscaler on RDNA 2 is FSR 3.1' ($tier.Env.JAXE_FSR_VERSION -eq 3)
     Check '30 fps is a 33.333 ms interval' ($tier.Env.JAXE_FRAME_INTERVAL_MS -eq '33.333')
@@ -1051,6 +1157,13 @@ function Invoke-SelfTest {
     $tm = Measure-Telemetry "$tmp\t.jsonl"
     Check 'telemetry averages' ($tm.cpu_pct_avg -eq 25 -and $tm.cpu_peak_core_pct_avg -eq 95 -and $tm.gpu_busy_pct_avg -eq 60)
     Check 'telemetry peaks' ($tm.vram_used_bytes_max -eq 3000 -and $tm.seconds_compiling_pipelines -eq 1 -and $tm.render_size -eq '1280x720')
+    # FidelityFX: an unsigned file is refused, the store is used when nothing is beside asap.exe.
+    $fake = Join-Path $tmp 'ffx'; New-Item -ItemType Directory -Force $fake | Out-Null
+    [IO.File]::WriteAllBytes((Join-Path $fake 'amd_fidelityfx_upscaler_dx12.dll'), [byte[]](77, 90, 0, 0))
+    $script:FfxStore = Join-Path $tmp 'store'
+    $r = Import-FfxFrom $fake
+    Check 'unsigned FidelityFX DLL refused' ($r -match 'RECHAZADA' -and -not (Test-Path -LiteralPath (Join-Path $script:FfxStore 'amd_fidelityfx_upscaler_dx12.dll')))
+    Check 'no FidelityFX anywhere: the folder beside asap.exe is named' ((Get-FfxDir) -eq (Join-Path $Root 'fidelityfx') -or (Test-Path -LiteralPath (Join-Path $Root 'fidelityfx\amd_fidelityfx_upscaler_dx12.dll')))
     Remove-Item -LiteralPath $tmp -Recurse -Force
     if ($fails.Count) { $fails | ForEach-Object { "FAIL $_" }; exit 1 }
     'self test passed'
@@ -1079,15 +1192,15 @@ Add-Type -AssemblyName Microsoft.VisualBasic
 
 # ASAP palette: warm black, cream white, soft orange; dusk pink only in the loading screen's stripe.
 $Bg      = [Drawing.Color]::FromArgb(14, 12, 10)
-$Side    = [Drawing.Color]::FromArgb(20, 17, 14)
+$SideColor    = [Drawing.Color]::FromArgb(20, 17, 14)
 $Card    = [Drawing.Color]::FromArgb(30, 26, 22)
-$Line    = [Drawing.Color]::FromArgb(52, 45, 38)
+$RuleColor    = [Drawing.Color]::FromArgb(52, 45, 38)
 $Cream   = [Drawing.Color]::FromArgb(243, 235, 221)
 $Muted   = [Drawing.Color]::FromArgb(166, 156, 142)
 $Faint   = [Drawing.Color]::FromArgb(96, 88, 78)
 $Accent  = [Drawing.Color]::FromArgb(242, 153, 74)
 $Dusk    = [Drawing.Color]::FromArgb(232, 106, 140)
-$Warn    = [Drawing.Color]::FromArgb(240, 120, 90)
+$WarnColor    = [Drawing.Color]::FromArgb(240, 120, 90)
 $UiFont  = New-Object Drawing.Font('Segoe UI', 9.75)
 
 # The ASAP mark: a small sun (disc and eight rays) in the accent, and the name in cream.
@@ -1112,7 +1225,7 @@ if ($AsapIcon) { $f.Icon = $AsapIcon }
 # Dark title bar on Windows 10 20H1+ / 11 (attribute 20); ignored elsewhere.
 $f.Add_HandleCreated({ $one = 1; [void][asapLauncher.Ui]::DwmSetWindowAttribute($f.Handle, 20, [ref]$one, 4) })
 
-$side = New-Object Windows.Forms.Panel -Property @{ Location = '0,0'; Size = '200,640'; BackColor = $Side }
+$side = New-Object Windows.Forms.Panel -Property @{ Location = '0,0'; Size = '200,640'; BackColor = $SideColor }
 $side.Add_Paint({ param($o, $e) Draw-Logo $e.Graphics 14 16 0.85
     $e.Graphics.DrawString('AMD First · Made in Argentina', (New-Object Drawing.Font('Segoe UI', 7.5)), (New-Object Drawing.SolidBrush $Muted), 18, 66) })
 $f.Controls.Add($side)
@@ -1124,7 +1237,7 @@ function Select-Page($name) {
     foreach ($k in $pages.Keys) {
         $pages[$k].Visible = ($k -eq $name)
         $navs[$k].ForeColor = if ($k -eq $name) { $Accent } else { $Cream }
-        $navs[$k].BackColor = if ($k -eq $name) { $Card } else { $Side }
+        $navs[$k].BackColor = if ($k -eq $name) { $Card } else { $SideColor }
     }
     if ($name -eq 'Shaders') { $cacheNote.Text = Get-ShaderCacheText }
 }
@@ -1132,7 +1245,7 @@ function New-Page($name) {
     $p = New-Object Windows.Forms.Panel -Property @{ Location = '0,0'; Size = $content.Size; BackColor = $Bg; Visible = $false; AutoScroll = $true }
     $h = New-Object Windows.Forms.Label -Property @{ Text = $name; Font = New-Object Drawing.Font('Segoe UI Semibold', 15); ForeColor = $Cream; Location = '0,0'; AutoSize = $true }
     $p.Controls.Add($h); $content.Controls.Add($p); $pages[$name] = $p
-    $b = New-Object Windows.Forms.Button -Property @{ Text = "   $name"; TextAlign = 'MiddleLeft'; FlatStyle = 'Flat'; Size = '186,32'; Location = "7,$(92 + 35 * ($pages.Count - 1))"; BackColor = $Side; ForeColor = $Cream; Cursor = 'Hand' }
+    $b = New-Object Windows.Forms.Button -Property @{ Text = "   $name"; TextAlign = 'MiddleLeft'; FlatStyle = 'Flat'; Size = '186,32'; Location = "7,$(92 + 35 * ($pages.Count - 1))"; BackColor = $SideColor; ForeColor = $Cream; Cursor = [Windows.Forms.Cursors]::Hand }
     $b.FlatAppearance.BorderSize = 0; $b.FlatAppearance.MouseOverBackColor = $Card
     $b.Tag = $name; $b.Add_Click({ Select-Page $this.Tag }); $side.Controls.Add($b); $navs[$name] = $b
     $p
@@ -1161,6 +1274,7 @@ $help = @{
     Telemetry      = "Una línea JSON por segundo (logs\telemetry-*.jsonl): CPU, núcleo más cargado, GPU, RAM, VRAM, draws descartadas, compilaciones. Lo usan el análisis y el benchmark."
     Precompile     = "Antes de cada inicio compila los shaders que vieron sesiones anteriores, para que no haya tirones. Un segundo si no cambió nada; varios minutos tras una actualización o un driver nuevo."
     IndirectBudget = "Presupuesto de trabajo indirecto por lista de comandos (arreglo del parpadeo de vegetación).`nAuto: 2^29 en AMD. 27 = el valor de JAXE (para comparar). Si ves cuelgues del driver (TDR), probá 28."
+    Textures       = "Tamaño de las texturas.`nOriginal: el del juego mientras la placa tenga lugar (por debajo del 95 % de su VRAM; arriba baja a 512 / 256 px para no quedarse sin memoria).`n1024: el tope de JAXE (menos detalle en texturas grandes).`nAuto: Original en placas de 16 GB o más con calidad Alta; si no, el tope de la calidad elegida."
     OverlayScale   = "Tamaño del overlay respecto de su tamaño normal (que ya se adapta a la resolución)."
 }
 # Values shown in Spanish, saved in English (the ini and Get-Tier use the English values).
@@ -1171,11 +1285,12 @@ $Es = @{ 'Auto' = 'Auto'; 'High' = 'Alta'; 'Medium' = 'Media'; 'Low' = 'Baja'; '
          'Auto (newest for this card)' = 'Auto (lo mejor para esta placa)'; 'FSR 3' = 'FSR 3.1'; 'FSR 4' = 'FSR 4 (4.1.2)'
          'FSR 3 FG' = 'FSR Frame Generation 3 (analítica)'; 'FSR 4 FG' = 'FSR Frame Generation 4 (ML, RX 9000)'
          '30' = '30 (Locked 30, consola)'; '40' = '40 (no verificado)'; '45' = '45 (no verificado)'; '60' = '60 (el "Uncapped" de JAXE)'
-         'Uncapped' = 'Sin límite (experimental)' }
+         'Uncapped' = 'Sin límite (experimental)'; 'Original' = 'Original (tamaño del juego)' }
 function Get-Label($key, $value) {
     $value = [string]$value
     if ($key -eq 'IndirectBudget' -and $value -match '^\d+$') { return "2^$value$(if ($value -eq '27') { ' (JAXE)' })" }
     if ($key -eq 'OverlayScale') { return "$value %" }
+    if ($key -eq 'Textures' -and $value -match '^\d+$') { return "$value px (tope)" }
     if ($key -ne 'Fps' -and $value -match '^\d+$') { return $value }
     if ($Es.ContainsKey($value)) { $Es[$value] } else { $value }
 }
@@ -1202,9 +1317,9 @@ function New-Note($page, [ref]$y, $text, $height = 40, $color = $Muted) {
     $n = New-Object Windows.Forms.Label -Property @{ Text = $text; Location = "0,$($y.Value)"; Size = "740,$height"; ForeColor = $color }
     $page.Controls.Add($n); $y.Value += $height + 6; $n
 }
-function New-Button($page, $x, $y, $text, $action, $w = 220, $accent = $false) {
-    $b = New-Object Windows.Forms.Button -Property @{ Text = $text; Location = "$x,$y"; Size = "$w,32"; FlatStyle = 'Flat'; BackColor = $(if ($accent) { $Accent } else { $Card }); ForeColor = $(if ($accent) { $Bg } else { $Cream }); Cursor = 'Hand' }
-    $b.FlatAppearance.BorderColor = $(if ($accent) { $Accent } else { $Line }); $b.FlatAppearance.MouseOverBackColor = $(if ($accent) { $Dusk } else { $Line })
+function New-Button($page, $x, $y, $text, $action, $w = 220, $primary = $false) {
+    $b = New-Object Windows.Forms.Button -Property @{ Text = $text; Location = "$x,$y"; Size = "$w,32"; FlatStyle = 'Flat'; BackColor = $(if ($primary) { $Accent } else { $Card }); ForeColor = $(if ($primary) { $Bg } else { $Cream }); Cursor = [Windows.Forms.Cursors]::Hand }
+    $b.FlatAppearance.BorderColor = $(if ($primary) { $Accent } else { $RuleColor }); $b.FlatAppearance.MouseOverBackColor = $(if ($primary) { $Dusk } else { $RuleColor })
     $b.Add_Click($action); $page.Controls.Add($b); $b
 }
 
@@ -1212,9 +1327,9 @@ function New-Button($page, $x, $y, $text, $action, $w = 220, $accent = $false) {
 $pg = New-Page 'Jugar'; $y = 44
 $vramText = if ($hw.VramGB) { "$($hw.VramGB) GB" } else { 'VRAM ?' }
 New-Note $pg ([ref]$y) "$($hw.Gpu)  ·  $($hw.Gen)  ·  $vramText  ·  driver $($hw.Driver)`r`n$($hw.Cpu)  ·  $($hw.Threads) hilos  ·  $($hw.RamGB) GB RAM  ·  $($hw.Os)" 40 | Out-Null
-if ($hw.Warning) { New-Note $pg ([ref]$y) "Atención: $($hw.Warning)" 22 $Warn | Out-Null }
+if ($hw.Warning) { New-Note $pg ([ref]$y) "Atención: $($hw.Warning)" 22 $WarnColor | Out-Null }
 $problems = @(Get-FileProblems)
-if ($problems) { New-Note $pg ([ref]$y) ($problems -join "`r`n") (20 * $problems.Count) $Warn | Out-Null }
+if ($problems) { New-Note $pg ([ref]$y) ($problems -join "`r`n") (20 * $problems.Count) $WarnColor | Out-Null }
 $gl = New-Object Windows.Forms.Label -Property @{ Text = 'Carpeta del juego'; Location = "0,$($y + 4)"; Size = '230,24' }
 $gt = New-Object Windows.Forms.TextBox -Property @{ Text = $s.GameDir; Location = "240,$y"; Size = '330,26'; BackColor = $Card; ForeColor = $Cream; BorderStyle = 'FixedSingle' }
 $pg.Controls.AddRange(@($gl, $gt))
@@ -1237,6 +1352,7 @@ New-Button $pg 0 $y 'Iniciar en modo seguro' { Start-SafeMode } 220 | Out-Null
 # --- Gráficos ---
 $pg = New-Page 'Gráficos'; $y = 44
 Add-Row $pg ([ref]$y) 'Quality (memoria de video)' 'Quality' @('Auto', 'High', 'Medium', 'Low') | Out-Null
+Add-Row $pg ([ref]$y) 'Texturas' 'Textures' @('Auto', 'Original', '1024', '512') | Out-Null
 Add-Row $pg ([ref]$y) 'Resolution (salida)' 'Resolution' @('Auto', '1080p', '1440p', '4K') | Out-Null
 Add-Row $pg ([ref]$y) 'Console profile' 'Console' @('Auto', 'Series S', 'Series X (heavier)') | Out-Null
 Add-Row $pg ([ref]$y) 'World detail' 'WorldDetail' @('High', 'Balanced', 'Performance') | Out-Null
@@ -1252,7 +1368,7 @@ Add-Row $pg ([ref]$y) 'VSync' 'VSync' @('Off', 'On') | Out-Null
 Add-Row $pg ([ref]$y) 'Anti-Lag 2' 'AntiLag' @('Off', 'On') | Out-Null
 Add-Row $pg ([ref]$y) 'Performance mode (8 GB)' 'Performance' @('Off', 'On') | Out-Null
 Add-Row $pg ([ref]$y) 'Presupuesto indirecto' 'IndirectBudget' @('Auto', '27', '28', '29', '30') | Out-Null
-$fpsNote = New-Note $pg ([ref]$y) '' 40 $Warn
+$fpsNote = New-Note $pg ([ref]$y) '' 40 $WarnColor
 New-Note $pg ([ref]$y) "Frame Generation no reemplaza al rendimiento nativo: el overlay y el benchmark muestran los FPS renderizados y los generados por separado." 40 | Out-Null
 
 # --- FSR y Frame Gen ---
@@ -1262,6 +1378,26 @@ Add-Row $pg ([ref]$y) 'Upscale quality' 'UpscaleQuality' @('Quality', 'Balanced'
 Add-Row $pg ([ref]$y) 'Frame generation' 'FrameGen' @('Off', 'Auto (newest for this card)', 'FSR 3 FG', 'FSR 4 FG') | Out-Null
 $fgNote = New-Note $pg ([ref]$y) '' 44 $Accent
 New-Note $pg ([ref]$y) (Get-FfxText $hw) 130 | Out-Null
+$ffxHead = New-Object Windows.Forms.Label -Property @{ Text = 'Dependencias FidelityFX'; Font = New-Object Drawing.Font('Segoe UI Semibold', 11); ForeColor = $Cream; Location = "0,$y"; AutoSize = $true }
+$pg.Controls.Add($ffxHead); $y += 30
+$ffxNote = New-Note $pg ([ref]$y) (Get-FfxStatusText $hw) 74 $Cream
+function Update-Ffx($msg) { $ffxNote.Text = Get-FfxStatusText $hw; Show-Tier; if ($msg) { Show-Msg $msg | Out-Null } }
+New-Button $pg 0 $y 'Importar carpeta…' {
+    $d = New-Object Windows.Forms.FolderBrowserDialog -Property @{ Description = 'Carpeta con las DLL de FidelityFX (p. ej. signedbin del SDK, o fidelityfx de JAXE)' }
+    if ($d.ShowDialog() -eq 'OK') { Update-Ffx (Import-FfxFrom $d.SelectedPath) }
+} 180 | Out-Null
+New-Button $pg 190 $y 'Importar ZIP del SDK…' {
+    $d = New-Object Windows.Forms.OpenFileDialog -Property @{ Filter = 'ZIP del AMD FidelityFX SDK (*.zip)|*.zip' }
+    if ($d.ShowDialog() -eq 'OK') { Update-Ffx (Import-FfxZip $d.FileName) }
+} 180 | Out-Null
+New-Button $pg 380 $y 'Buscar instalaciones previas' {
+    $found = @(Find-FfxInstalls)
+    if (-not $found) { Show-Msg "No hay carpetas fidelityfx de otras versiones de ASAP / JAXE junto a $Root." | Out-Null; return }
+    Update-Ffx (($found | ForEach-Object { "Desde $_`:`r`n" + (Import-FfxFrom $_) }) -join "`r`n`r`n")
+} 190 | Out-Null
+New-Button $pg 580 $y 'SDK oficial (AMD)' { Start-Process $FfxSdkPage } 170 | Out-Null
+$y += 40
+New-Note $pg ([ref]$y) "Se guardan en $FfxStore, que encuentra cualquier versión de ASAP (no hace falta copiarlas otra vez). Sólo se importan DLL con firma digital válida de Advanced Micro Devices; se muestran su versión y su SHA-256 en el informe técnico." 40 | Out-Null
 
 # --- Shaders ---
 $pg = New-Page 'Shaders'; $y = 44
@@ -1358,6 +1494,7 @@ New-Button $pg 0 $y 'Iniciar benchmark' {
     if (-not $t) { return }
     if ($s.FrametimeLog -eq 'Off') { $script:RunFiles.JAXE_FRAMETIME_LOG = "$Root\logs\frametimes-$($script:RunStamp).csv" }
     if ($s.Telemetry -eq 'Off') { $script:RunFiles.JAXE_TELEMETRY_LOG = "$Root\logs\telemetry-$($script:RunStamp).jsonl" }
+    $script:RunExe = $null
     $script:Bench = @{ Duration = [int]($benchDur.SelectedItem -replace '\D', ''); Warmup = [int]($benchWarm.SelectedItem -replace '\D', '')
                        Label = $benchLabel.Text.Trim(); Settings = $s; Tier = $t; Made = -1; Cache = '' }
     Show-Loading $s $hw $t
@@ -1402,6 +1539,56 @@ $tips.SetToolTip($xt, 'Pares ASAP_NOMBRE=valor (o JAXE_NOMBRE=valor) separados p
 $pg.Controls.AddRange(@($xl, $xt))
 New-Note $pg ([ref]([int]($y + 158))) 'Los ajustes avanzados pisan a todos los demás: usalos sólo para pruebas.' 22 | Out-Null
 
+# --- Diagnóstico GPU ---
+$pg = New-Page 'Diagnóstico GPU'; $y = 44
+$DiagExe = Join-Path $Root 'asap-diag.exe'
+New-Note $pg ([ref]$y) ("Una sesión de diagnóstico corre la build instrumentada (asap-diag.exe) para encontrar la causa de un problema en tu PC: cuánto tarda la GPU en cada lista y en cada pipeline (separando el trabajo del juego del que agrega ASAP), datos de DRED si el driver se cae, capturas PNG de cuadros, el perfil de CPU y memoria y las draws descartadas por motivo. Es más lenta que la normal: los FPS de esta sesión no sirven como benchmark. Al cerrar el juego, generá el informe técnico." + $(if (-not (Test-Path -LiteralPath $DiagExe)) { "`r`nFalta asap-diag.exe en esta carpeta." } else { '' })) 74 $(if (Test-Path -LiteralPath $DiagExe) { $Muted } else { $WarnColor }) | Out-Null
+$diagChecks = [ordered]@{}
+$dx = 0; $dy = $y
+foreach ($o in @(@('timing', 'Tiempo de GPU por lista y pipeline', 'JAXE_GPU_TIMING=1; JAXE_D3D12_DRED=1'),
+                 @('dred', 'DRED (datos si el driver se cae)', 'JAXE_D3D12_DRED=1'),
+                 @('capture', 'Capturas PNG de cuadros', 'capture'),
+                 @('profile', 'Perfil de CPU, hilos y memoria', 'JAXE_PHASE2_PROFILE=1; JAXE_MEMORY_CATEGORIES=1'),
+                 @('drops', 'Draws descartadas por motivo', 'JAXE_DROP_LOG=1'),
+                 @('debug', 'Capa de depuración D3D12 (muy lenta)', 'JAXE_D3D12_DEBUG=1'))) {
+    $cb = New-Object Windows.Forms.CheckBox -Property @{ Text = $o[1]; Location = "$dx,$dy"; Size = '370,24'; ForeColor = $Cream; Checked = ($o[0] -in 'timing', 'drops') }
+    $cb.Tag = $o[2]; $pg.Controls.Add($cb); $diagChecks[$o[0]] = $cb
+    if ($dx -eq 0) { $dx = 380 } else { $dx = 0; $dy += 28 }
+}
+$y = $dy + 36
+New-Note $pg ([ref]$y) 'Aislar causas (A/B): cambiá uno solo, compará con la sesión normal y con capturas. No son arreglos: sirven para identificar qué etapa produce el error.' 36 | Out-Null
+function New-DiagRow($label, $items, $tip) {
+    $l = New-Object Windows.Forms.Label -Property @{ Text = $label; Location = "0,$($script:y + 4)"; Size = '300,24' }
+    $c = New-Object Windows.Forms.ComboBox -Property @{ DropDownStyle = 'DropDownList'; Location = "310,$script:y"; Size = '440,26'; BackColor = $Card; ForeColor = $Cream; FlatStyle = 'Flat' }
+    foreach ($i in $items) { [void]$c.Items.Add($i[0]) }
+    $c.Tag = $items; $c.SelectedIndex = 0; $tips.SetToolTip($c, $tip); $tips.SetToolTip($l, $tip)
+    $pg.Controls.AddRange(@($l, $c)); $script:y += 34
+    $c
+}
+$abReflect = New-DiagRow 'Reflejos sin rayos (tope)' @(@('Como siempre (1× la luz del lugar)', ''), @('2× la luz del lugar', 'JAXE_AMBIENT_REFLECT=2'), @('4× la luz del lugar', 'JAXE_AMBIENT_REFLECT=4'), @('Sin tope: el cielo del juego a pleno', 'JAXE_AMBIENT_REFLECT=0')) "Sin ray tracing, todo rayo de reflejo 'falla' y el juego pone la luz del cielo: reflejos encandilantes. ASAP (como JAXE) los limita a la luz del lugar. Si la pintura de los autos se ve negra, probá 2× / 4×: si mejora, el tope es la causa."
+$abAmbient = New-DiagRow 'Iluminación indirecta sustituta' @(@('Como siempre (0,75 de la estimación)', ''), @('Toda la estimación (1,0)', 'JAXE_AMBIENT=1'), @('Apagada: la salida del juego sin rayos', 'JAXE_AMBIENT=0')) 'Sin ray tracing la iluminación indirecta del juego queda negra en interiores; ASAP la reemplaza por una estimación de la escena. Apagarla muestra el problema original (para comparar).'
+$abRt = New-DiagRow 'Ray tracing (estructuras)' @(@('Como en Gráficos', ''), @('Software (construir BVH)', 'JAXE_BVH_BUILDER=1')) 'Con estructuras de ray tracing construidas por software, los rayos del juego encuentran geometría: reflejos e iluminación reales, a un costo de CPU/GPU a medir.'
+New-Button $pg 0 $y 'Iniciar sesión de diagnóstico' {
+    if (-not (Test-Path -LiteralPath $DiagExe)) { Show-Msg "Falta asap-diag.exe en $Root (viene en el ZIP de la versión)." 'OK' 'Warning' | Out-Null; return }
+    Read-Form; Save-Settings $s
+    $t = Initialize-Run $s $hw
+    if (-not $t) { return }
+    $pairs = New-Object Collections.Generic.List[string]
+    foreach ($cb in $diagChecks.Values) { if ($cb.Checked -and $cb.Tag -ne 'capture') { $pairs.Add($cb.Tag) } }
+    if ($diagChecks.capture.Checked) {
+        $cap = "$Root\logs\capture-$($script:RunStamp)"; New-Item -ItemType Directory -Force $cap | Out-Null
+        $pairs.Add("JAXE_CAPTURE=$cap; JAXE_CAPTURE_WORLD=1")
+    }
+    foreach ($c in $abReflect, $abAmbient, $abRt) { $v = $c.Tag[$c.SelectedIndex][1]; if ($v) { $pairs.Add($v) } }
+    foreach ($kv in (($pairs -join ';') -split ';')) { if ($kv.Trim() -match '^(\w+)=(.*)$') { Set-Item "env:$($Matches[1])" $Matches[2].Trim() } }
+    $env:JAXE_LOG = 'info'
+    @("diagnostics session: $($pairs -join '; ')") | Add-Content -LiteralPath "$Root\logs\settings-$($script:RunStamp).txt"
+    $script:RunExe = $DiagExe; $script:Bench = $null
+    Show-Loading $s $hw $t
+} 260 $true | Out-Null
+New-Button $pg 270 $y 'Generar informe técnico' { Read-Form; $r = New-TechReport $hw $s; Show-Msg "Informe guardado en`n$r`n`nIncluye el tiempo de GPU por lista y pipeline de la última sesión de diagnóstico." | Out-Null; Start-Process explorer.exe -ArgumentList "/select,`"$r`"" } 240 | Out-Null
+New-Button $pg 520 $y 'Abrir capturas' { $c = Get-ChildItem -LiteralPath "$Root\logs" -Directory -Filter 'capture-*' -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1; if ($c) { Start-Process $c.FullName } else { Show-Msg 'Todavía no hay capturas.' | Out-Null } } 230 | Out-Null
+
 # --- Sistema ---
 $pg = New-Page 'Sistema'; $y = 44
 $c = $hw.Caps
@@ -1424,7 +1611,7 @@ New-Button $pg 0 $y 'Volver a detectar' { $hw.Caps = Get-D3D12Caps $hw; Show-Msg
 # --- bottom bar: summary + play ---
 $bar = New-Object Windows.Forms.Panel -Property @{ Location = '220,560'; Size = '764,66'; BackColor = $Bg }
 $sum = New-Object Windows.Forms.Label -Property @{ Location = '0,4'; Size = '520,58'; ForeColor = $Muted }
-$play = New-Object Windows.Forms.Button -Property @{ Text = 'JUGAR'; Location = '544,6'; Size = '220,54'; FlatStyle = 'Flat'; BackColor = $Accent; ForeColor = $Bg; Cursor = 'Hand'; Font = New-Object Drawing.Font('Segoe UI Semibold', 14) }
+$play = New-Object Windows.Forms.Button -Property @{ Text = 'JUGAR'; Location = '544,6'; Size = '220,54'; FlatStyle = 'Flat'; BackColor = $Accent; ForeColor = $Bg; Cursor = [Windows.Forms.Cursors]::Hand; Font = New-Object Drawing.Font('Segoe UI Semibold', 14) }
 $play.FlatAppearance.BorderSize = 0; $play.FlatAppearance.MouseOverBackColor = $Dusk
 $bar.Controls.AddRange(@($sum, $play)); $f.Controls.Add($bar)
 $side.Controls.Add((New-Object Windows.Forms.Label -Property @{ Text = "v$AsapVersion`r`nBasado en JAXE (GPL-3.0)"; Location = '16,596'; Size = '180,36'; ForeColor = $Faint; Font = New-Object Drawing.Font('Segoe UI', 7.5) }))
@@ -1458,6 +1645,7 @@ function Start-SafeMode {
     $safe = [ordered]@{}; foreach ($k in $s.Keys) { $safe[$k] = $s[$k] }
     foreach ($k in $Presets['ASAP Safe Mode'].Set.Keys) { $safe[$k] = $Presets['ASAP Safe Mode'].Set[$k] }
     $safe.Extra = ''; $safe.Profile = 'ASAP Safe Mode'
+    $script:RunExe = $null; $script:Bench = $null
     $t = Initialize-Run $safe $hw
     if ($t) { Show-Loading $safe $hw $t }
 }
@@ -1489,7 +1677,7 @@ $presetBox.SelectedItem = if ($Presets.Contains($s.Profile)) { $s.Profile } else
 $play.Add_Click({
     Read-Form; Save-Settings $s
     $t = Initialize-Run $s $hw
-    if ($t) { $script:Bench = $null; Show-Loading $s $hw $t }
+    if ($t) { $script:Bench = $null; $script:RunExe = $null; Show-Loading $s $hw $t }
 })
 # After the loading screen: the game's process is watched; an error exit is reported with its log, and a
 # benchmark is measured once the game is closed.
@@ -1498,7 +1686,7 @@ $watch.Add_Tick({
     $p = $script:GameProc
     if (-not $p -or $script:LdForm.Visible) { return }
     if (-not $p.HasExited) { return }
-    $script:GameProc = $null
+    $script:GameProc = $null; $script:RunExe = $null
     $code = $p.ExitCode
     $f.WindowState = 'Normal'; $f.Activate()
     if ($script:Bench) {
@@ -1516,11 +1704,31 @@ $work = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
 if ($f.Height -gt $work.Height) { $f.AutoScroll = $true; $f.Height = $work.Height }
 $f.StartPosition = 'Manual'
 $f.Location = New-Object Drawing.Point(($work.X + [math]::Max(0, ($work.Width - $f.Width) / 2)), ($work.Y + [math]::Max(0, ($work.Height - $f.Height) / 2)))
+# `asap.ps1 -UiTest` (CI, Windows PowerShell 5.1): everything above has built the real window and all its
+# controls; here every page is shown, every preset applied, the main window, the loading screen and the
+# error dialog are shown and painted, then closed. Any error ends in the catch below with exit 1.
+if ($UiTest) {
+    foreach ($k in @($pages.Keys)) { Select-Page $k; "ok   page $k" }
+    foreach ($k in @($Presets.Keys)) { Apply-Preset $k; "ok   preset $k" }
+    foreach ($i in 0..($plist.Items.Count - 1)) { $plist.SelectedIndex = $i }
+    $presetBox.SelectedItem = 'ASAP Custom'; Fill-Benchmarks; Show-Tier
+    $f.Show(); $f.Refresh(); [Windows.Forms.Application]::DoEvents()
+    "ok   main window shown ($($f.ClientSize.Width)x$($f.ClientSize.Height), $($boxes.Count) settings)"
+    $loadingForm = Show-Loading $s $hw (Get-Tier $hw $s $true) -DryRun
+    $loadingForm.Show(); $loadingForm.Refresh(); [Windows.Forms.Application]::DoEvents(); $loadingForm.Close()
+    'ok   loading screen shown and painted'
+    $crashForm = Show-CrashDialog 1 $true -DryRun
+    $crashForm.Show(); $crashForm.Refresh(); [Windows.Forms.Application]::DoEvents(); $crashForm.Close()
+    'ok   error dialog shown'
+    $f.Close()
+    'ui test passed'
+    [Environment]::Exit(0)
+}
 [void]$f.ShowDialog()
 [Environment]::Exit(0)   # also ends the -NoExit console the .cmd opened
 } catch {
     # Without a window (-SelfTest in CI) an error is printed and fails the run; a dialog would wait forever.
-    if ($SelfTest) { "FAIL (error) $($_.Exception.Message)`r`n$($_.InvocationInfo.PositionMessage)"; [Environment]::Exit(1) }
+    if ($SelfTest -or $UiTest) { "FAIL (error) $($_.Exception.Message)`r`n$($_.InvocationInfo.PositionMessage)"; [Environment]::Exit(1) }
     [void][Windows.Forms.MessageBox]::Show("El launcher encontró un error:`n`n$($_.Exception.Message)`n`n$($_.InvocationInfo.PositionMessage)", 'ASAP', 'OK', 'Error')
     [Environment]::Exit(1)
 }

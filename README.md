@@ -22,7 +22,7 @@ setting are kept; see [Credits](#credits).
 | Launcher | `ASAP Launcher.cmd`: every setting of the original launcher, ASAP presets (Quality, Balanced, Performance, RDNA 2, Safe Mode, Custom), profiles import/export, hardware and D3D12 capability detection, benchmark (cold/warm cache, FG off/on), diagnostics and technical report, shader tools, recovery. |
 | Measurement | `ASAP_TELEMETRY_LOG`: one JSON line a second (CPU, busiest core, GPU, memory, dropped draws, cut indirect records, pipelines compiling). `asap.exe hardware`: the D3D12 device's real capabilities as JSON. |
 | Identity | `asap.exe` with its own icon and version information, `ASAP_*` settings, window titles, logs, docs. |
-| Releases | GitHub Actions builds, tests and packages `ASAP-v0.1.0-Windows-x64-AMD.zip` (+ SHA-256) on Windows x64. |
+| Releases | GitHub Actions builds, tests and packages `ASAP-v0.1.0-AMD-Windows-x64.zip` (+ SHA-256) on Windows x64. |
 
 ## Recommended hardware (reference machine)
 
@@ -70,7 +70,7 @@ resource compiler). To make the same package as a release:
 powershell -NoProfile -ExecutionPolicy Bypass -File release\package.ps1
 ```
 
-It writes `dist\ASAP-v<version>-Windows-x64-AMD.zip` and its `.sha256`.
+It writes `dist\ASAP-v<version>-AMD-Windows-x64.zip` and its `.sha256`.
 
 ### Continuous integration and releases
 

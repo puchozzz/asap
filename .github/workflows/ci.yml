@@ -48,7 +48,13 @@ jobs:
         with:
           shared-key: test-default
       # Includes xtask's repository_passes_policy, the asset-policy check.
-      - run: cargo test --workspace --locked --no-fail-fast
+      # jaxe-gpu's tests share process-wide state (the descriptor view table, the watched title memory,
+      # the dirty-range journals): run side by side, one test's entries showed up in another's counts
+      # (descriptor::tests::placed_views_above_one_tib_stay_inline,
+      # host::refresh_tests::unchanged_ranges_are_known), failing a different test on each run. They run
+      # one at a time, as the diagnostics job always ran them; every test still runs.
+      - run: cargo test --workspace --exclude jaxe-gpu --locked --no-fail-fast
+      - run: cargo test -p jaxe-gpu --locked --no-fail-fast -- --test-threads=1
 
   test-diagnostics:
     name: Diagnostics tests
@@ -63,7 +69,7 @@ jobs:
       - run: cargo test --workspace --all-features --locked --no-fail-fast -- --test-threads=1
 
   launcher:
-    name: Launcher (parse + self test)
+    name: Launcher (parse, self test, UI test)
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -83,6 +89,11 @@ jobs:
       # The launcher's logic without its window: presets, frame rate and frame generation rules, analysis.
       - name: Launcher self test (Windows PowerShell 5.1)
         run: powershell -NoProfile -ExecutionPolicy Bypass -File release\asap.ps1 -SelfTest
+      # The real window: every control, page, preset, the loading screen and the error dialog built,
+      # shown and painted (an invalid property value fails here, as it would on the player's PC).
+      - name: Launcher UI test (Windows PowerShell 5.1)
+        timeout-minutes: 5
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File release\asap.ps1 -UiTest
 
   check:
     needs: [clippy, test-default, test-diagnostics, launcher]

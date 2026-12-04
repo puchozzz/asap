@@ -173,3 +173,42 @@ upscaler and frame generation actually loaded.
    missing object. This is a choice the user makes, not a default.
 4. If spikes coincide with VRAM near its budget, revisit the card windows
    and buffer caps for 16 GB RDNA 2.
+
+## 9. RDNA 2 phase — the problems reported on the RX 6800 XT
+
+The report from the RX 6800 XT under JAXE was:
+* about 31 rendered fps (62 with FG) at 960×540 internal resolution;
+* the GPU at 99 %;
+* 91 % of 32 GB of RAM and 12.7 GB of VRAM in use;
+* black car bodies, wrong reflections and lighting, vegetation flicker.
+
+What the code shows, and what ASAP does about each:
+
+| Problem | What the code shows | Status | ASAP 0.1.0 |
+|---------|--------------------|--------|------------|
+| Textures less detailed than the console | The runtime capped every streamed 2D texture at 1024 px whatever the card. The launcher set 1024 at High. | **Confirmed (code)** | `JAXE_TEXTURE_MAX=full`: the title's sizes below 95 % of the VRAM budget, with the same 512 / 256 steps above it. This is the Auto choice on 16 GB cards at High. VRAM use rises: to measure. |
+| Over-bright reflections | Without ray-tracing structures every reflection ray misses. The miss program writes the **sky probe at full strength**, even indoors and in shade (`ambient.rs`, `CS_RayMiss`). | **Confirmed (code)** | The JAXE stand-in caps each missed ray at 1× the light around the pixel (`JAXE_AMBIENT_REFLECT`). Unchanged by default. |
+| Black car bodies | Car paint is mostly reflection, and that reflection is the capped sky probe above. Two candidates: the cap (1× a local light estimate that is low in shade or right after a scene change), or the cap pass turning a NaN reflection into 0 (black). | **Hypothesis** — needs a capture | Diagnóstico GPU → *Reflejos sin rayos*: 2×, 4× or no cap, with PNG captures. If the bodies come back with a looser cap, the cap is the cause and its default changes. If they stay black with no cap, the title's reflection itself is the cause (NaN or translation). |
+| Dark or wrong indirect light | Without rays the title's diffuse GI is black indoors. JAXE replaces it with a screen-space estimate at 0.75 (`JAXE_AMBIENT`). | **Confirmed (code)**, quality of the stand-in unmeasured | *Iluminación indirecta sustituta* A/B (1.0, off). *Ray tracing → Software* builds real BVHs, at a cost to measure. |
+| Vegetation flicker | Indirect budget per list (fixed, section 1). Draws dropped while their pipeline compiles. Textures refused for VRAM room: the runtime's own notes record black / flickering vegetation on 16 GB cards when windows filled the card (`residency.rs`). | Confirmed (code) | Budget 2^29. Telemetry separates `cut_indirect`, `dropped_draws` and `pipelines_compiling`. The overlay shows the VRAM split. |
+| Hang when VRAM is short | The texture pool re-locked its own mutex when the driver refused a placed texture. | **Confirmed and fixed** (the CI diagnostics job reproduced it as a hang) | Lock released early. |
+| GPU at 99 % at 540p | Unknown share between the title's own passes and the translation layer's GPU work: preludes refreshing title-memory copies, steps on the card, compares of copies, the indirect clamp, the ambient stand-in passes. | **To measure** | `asap-diag.exe` with *Tiempo de GPU por lista y pipeline*. The log then has *the card's time by list*: the title's commands vs ASAP's own lists, and the heaviest pipelines. The technical report gathers it. |
+| 91 % of 32 GB RAM | Series X gives the title 10 GiB plus 3.5 GiB (Series S: 7.6 GiB), held in RAM on 32 GB PCs (`JAXE_FILE_PHYSICAL=0`: the file-backed mode caused 200 ms frames there). On top of that: copies of title memory, staging, spare pools (`JAXE_WINDOW_SPARE_MB=1024`, `JAXE_SEND_SPARE_MB=512`, idle lists up to 1024). | Partly confirmed (sizes from code), the split **to measure** | *Perfil de CPU, hilos y memoria* (`JAXE_PHASE2_PROFILE`, `JAXE_MEMORY_CATEGORIES`) lists RAM by category. The spare pools are kept until it does, because lowering them cost frame time in JAXE's measurements. |
+
+Nothing in this table is claimed fixed on the RX 6800 XT except where the
+code itself proves it (the texture cap and the hang). The diagnostics build
+exists to turn the hypotheses into causes.
+
+### Known intermittent failure (inherited from JAXE)
+
+`watch::many_askers_tests::no_mapping_is_lost_between_askers` is a stress
+test: threads map and unmap title memory while others ask for written
+pages. It fails now and then in the diagnostics test job. Its last assertion
+is that after everything is unmapped the range is published whole in the
+journal.
+
+`watch.rs` is JAXE's, unchanged by ASAP, and the same test passed on other
+runs of the same code. Its effect in a game is not measured. A missing
+"published" bit would send a later asking down the slow path, which costs
+time rather than producing a wrong picture, but that is not shown. It is
+not disabled; it stays to be fixed with evidence.
