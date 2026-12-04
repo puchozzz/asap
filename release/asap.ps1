@@ -1044,7 +1044,9 @@ function Paint-Loading($g, $w, $h) {
 function Show-Loading($s, $hw, $tier, [switch]$DryRun) {
     $steps = New-Object Collections.Generic.List[object]
     $jobs = [math]::Max(2, [int]($hw.Threads * 2 / 3))
-    if ($s.Precompile -ne 'Off') {
+    # (Without a game folder there is nothing to prepare: Test-Ready asks for one before a run, and the UI test
+    # builds this screen without one.)
+    if ($s.Precompile -ne 'Off' -and $s.GameDir) {
         $steps.Add(@{ Stage = 2; Args = @('shaders', "`"$($s.GameDir)\shaders.rpf`"", "`"$(Join-Path $s.GameDir $GameExeName)`"") })
         $steps.Add(@{ Stage = 3; Args = @('warm', '--jobs', "$jobs") })
     }
@@ -1053,7 +1055,7 @@ function Show-Loading($s, $hw, $tier, [switch]$DryRun) {
                     States = $states; Details = $details; Steps = $steps; Settings = $s; Tier = $tier; Stamp = (Get-Date -Format 'yyyyMMdd-HHmmss') }
     Set-Stage 0 'done' "$($tier.Summary)"
     Set-Stage 1 'done' "$($hw.Gpu) · $($hw.Gen)"
-    if ($s.Precompile -eq 'Off') { Set-Stage 2 'skip'; Set-Stage 3 'skip' }
+    if ($s.Precompile -eq 'Off' -or -not $s.GameDir) { Set-Stage 2 'skip'; Set-Stage 3 'skip' }
     $sp = New-Object Windows.Forms.Form -Property @{ FormBorderStyle = 'None'; StartPosition = 'CenterScreen'; Size = '620,380'; BackColor = $Bg; ShowInTaskbar = $true; Text = 'ASAP' }
     if ($AsapIcon) { $sp.Icon = $AsapIcon }
     $sp.GetType().GetProperty('DoubleBuffered', [Reflection.BindingFlags]'Instance, NonPublic').SetValue($sp, $true, $null)
