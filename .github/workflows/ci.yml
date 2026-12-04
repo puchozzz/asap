@@ -48,7 +48,13 @@ jobs:
         with:
           shared-key: test-default
       # Includes xtask's repository_passes_policy, the asset-policy check.
-      - run: cargo test --workspace --locked --no-fail-fast
+      # jaxe-gpu's tests share process-wide state (the descriptor view table, the watched title memory,
+      # the dirty-range journals): run side by side, one test's entries showed up in another's counts
+      # (descriptor::tests::placed_views_above_one_tib_stay_inline,
+      # host::refresh_tests::unchanged_ranges_are_known), failing a different test on each run. They run
+      # one at a time, as the diagnostics job always ran them; every test still runs.
+      - run: cargo test --workspace --exclude jaxe-gpu --locked --no-fail-fast
+      - run: cargo test -p jaxe-gpu --locked --no-fail-fast -- --test-threads=1
 
   test-diagnostics:
     name: Diagnostics tests
