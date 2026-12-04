@@ -198,3 +198,17 @@ What the code shows, and what ASAP does about each:
 Nothing in this table is claimed fixed on the RX 6800 XT except where the
 code itself proves it (the texture cap and the hang). The diagnostics build
 exists to turn the hypotheses into causes.
+
+### Known intermittent failure (inherited from JAXE)
+
+`watch::many_askers_tests::no_mapping_is_lost_between_askers` is a stress
+test: threads map and unmap title memory while others ask for written
+pages. It fails now and then in the diagnostics test job. Its last assertion
+is that after everything is unmapped the range is published whole in the
+journal.
+
+`watch.rs` is JAXE's, unchanged by ASAP, and the same test passed on other
+runs of the same code. Its effect in a game is not measured. A missing
+"published" bit would send a later asking down the slow path, which costs
+time rather than producing a wrong picture, but that is not shown. It is
+not disabled; it stays to be fixed with evidence.

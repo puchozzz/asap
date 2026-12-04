@@ -25,13 +25,17 @@ la rama AMD de JAXE (GPL-3.0-or-later).
   `Get-FileHash ASAP-v0.1.0-AMD-Windows-x64.zip -Algorithm SHA256`.
 
 **No incluye** juegos, firmware ni archivos de consola. Tampoco las DLL del
-AMD FidelityFX SDK: copialas en `fidelityfx\` para usar FSR y Frame
-Generation de PC (ver `fidelityfx\README.txt`).
+AMD FidelityFX SDK. Importalas una sola vez desde el launcher (*FSR y Frame
+Gen → Dependencias FidelityFX*): desde una carpeta, desde el ZIP oficial del
+SDK de AMD o desde tu carpeta de JAXE. Sólo se aceptan DLL con firma digital
+de AMD, y quedan en `%LOCALAPPDATA%\ASAP\fidelityfx` para las próximas
+versiones.
 
 ## Uso
 
 1. Descomprimí el ZIP en una carpeta propia.
-2. Si venís de JAXE, copiá `cache`, `data` y `fidelityfx`. `jaxe.ini` se
+2. Si venís de JAXE, copiá `cache` y `data`; FidelityFX se importa desde el
+   launcher (*Buscar instalaciones previas*). `jaxe.ini` se
    migra solo.
 3. Abrí **ASAP Launcher.cmd** y elegí la carpeta de tu copia legal.
 4. Aplicá el preset recomendado (en una RX 6800 XT: **ASAP RDNA 2**) y
@@ -42,6 +46,21 @@ de referencia: Ryzen 9 7900X, RX 6800 XT y 32 GB de RAM.
 
 ## Novedades
 
+- **El launcher abre en Windows PowerShell 5.1.**
+  - Dos errores impedían abrir la ventana: un `Cursor` mal asignado y
+    variables que se pisaban porque PowerShell no distingue mayúsculas.
+  - La CI construye y muestra la interfaz real en cada cambio: todas las
+    páginas, todos los presets, la pantalla de carga y el diálogo de error.
+- **Gestor de FidelityFX** integrado en el launcher.
+  - Importa desde una carpeta, desde el ZIP del SDK oficial o desde
+    instalaciones anteriores.
+  - Verifica la firma de AMD, la versión y el SHA-256.
+  - Usa un almacén compartido entre versiones.
+- **Texturas con histéresis.**
+  - Niveles sobre el presupuesto real de VRAM: sin tope, y 1024, 512 o
+    256 px a partir del 90, 94 o 97 %.
+  - Vuelven de a un nivel y sólo 6 puntos por debajo, para no alternar.
+  - Ninguna textura se vuelve a cargar al cambiar de nivel.
 - **Texturas originales.** JAXE limitaba toda textura a 1024 px; ASAP
   mantiene el tamaño del juego mientras la VRAM tenga lugar (Auto en placas
   de 16 GB con calidad Alta).
@@ -81,6 +100,16 @@ de referencia: Ryzen 9 7900X, RX 6800 XT y 32 GB de RAM.
     uno.
 
 Detalle: `CHANGELOG.md`, `docs/asap-changes.md`, `docs/asap-audit.md`.
+
+## Problemas conocidos
+
+- **Prueba de concurrencia intermitente heredada de JAXE.** La prueba
+  `watch::many_askers_tests::no_mapping_is_lost_between_askers` (registro
+  de páginas con remapeos simultáneos) falla de vez en cuando en la CI de
+  diagnóstico. El código es el de JAXE, sin cambios. Su efecto en el juego
+  no está medido.
+- **Pendiente de verificar en una GPU AMD:** autos negros, reflejos,
+  iluminación y el costo de GPU a 540p. Usá *Diagnóstico GPU*.
 
 ## Ayudá a validarla (RX 6800 XT)
 

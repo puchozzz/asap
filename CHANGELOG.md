@@ -108,10 +108,30 @@ AMD de JAXE (GPL-3.0-or-later).
   - el 91 % de RAM.
 
 ### Corregido (además)
+- **El launcher no abría.**
+  - `Cursor = 'Hand'` se interpretaba como un archivo de cursor.
+  - El color `$Side` quedaba pisado por el panel `$side`, porque PowerShell
+    no distingue mayúsculas. Lo mismo pasaba con el parámetro `$accent`.
+  - Nuevo `asap.ps1 -UiTest`: construye y muestra la interfaz real en la
+    CI, con Windows PowerShell 5.1.
 - **Cuelgue del pool de texturas.** El pool volvía a tomar su propio lock
   cuando el driver rechazaba una textura, lo que pasa justo con la VRAM
   llena. Con el registro de recursos activo, la prueba de diagnóstico de
   la CI se colgaba siempre.
+
+- **Gestor de dependencias FidelityFX** en el launcher.
+  - Usa un almacén compartido (`%LOCALAPPDATA%\ASAP\fidelityfx`).
+  - Importa desde una carpeta, desde el ZIP del SDK o desde instalaciones
+    previas.
+  - Sólo acepta DLL con firma Authenticode válida de AMD, y muestra su
+    versión y su SHA-256.
+- **Niveles de textura con histéresis** sobre el presupuesto real de DXGI
+  (90 / 94 / 97 %, con 6 puntos de margen para volver).
+
+### Problemas conocidos
+- **Prueba intermitente heredada de JAXE.**
+  `watch::many_askers_tests::no_mapping_is_lost_between_askers` falla de
+  vez en cuando. El código es de JAXE y está sin cambios.
 
 ### Cambiado
 - **Límite de FPS**: 30, 40, 45, 60 y Sin límite.
