@@ -943,8 +943,8 @@ function Paint-Loading($g, $w, $h) {
     $fontName = New-Object Drawing.Font('Segoe UI', 9.75); $fontDetail = New-Object Drawing.Font('Segoe UI', 8.5)
     for ($i = 0; $i -lt $LoadStages.Count; $i++) {
         $state = $L.States[$i]
-        $color = switch ($state) { 'done' { $Muted } 'run' { $Cream } 'fail' { $Warn } 'skip' { $Faint } default { $Faint } }
-        $mark = New-Object Drawing.SolidBrush $(switch ($state) { 'done' { $Accent } 'run' { $Accent } 'fail' { $Warn } default { $Line } })
+        $color = switch ($state) { 'done' { $Muted } 'run' { $Cream } 'fail' { $WarnColor } 'skip' { $Faint } default { $Faint } }
+        $mark = New-Object Drawing.SolidBrush $(switch ($state) { 'done' { $Accent } 'run' { $Accent } 'fail' { $WarnColor } default { $RuleColor } })
         if ($state -eq 'run') {
             # The running stage's dot breathes (activity, not progress).
             $a = [int](140 + 115 * [math]::Abs([math]::Sin($L.Tick / 6.0)))
@@ -1014,7 +1014,7 @@ function Show-CrashDialog($code, $early, [switch]$DryRun) {
                      @('Iniciar en modo seguro', { $d.Close(); Start-SafeMode }),
                      @('Cerrar', { $d.Close() }))) {
         $bt = New-Object Windows.Forms.Button -Property @{ Text = $b[0]; Location = "$x,416"; Size = '170,34'; FlatStyle = 'Flat'; BackColor = $Card; ForeColor = $Cream }
-        $bt.FlatAppearance.BorderColor = $Line; $bt.Add_Click($b[1]); $d.Controls.Add($bt); $x += 178
+        $bt.FlatAppearance.BorderColor = $RuleColor; $bt.Add_Click($b[1]); $d.Controls.Add($bt); $x += 178
     }
     if ($DryRun) { return $d }
     [void]$d.ShowDialog()
@@ -1102,15 +1102,15 @@ Add-Type -AssemblyName Microsoft.VisualBasic
 
 # ASAP palette: warm black, cream white, soft orange; dusk pink only in the loading screen's stripe.
 $Bg      = [Drawing.Color]::FromArgb(14, 12, 10)
-$Side    = [Drawing.Color]::FromArgb(20, 17, 14)
+$SideColor    = [Drawing.Color]::FromArgb(20, 17, 14)
 $Card    = [Drawing.Color]::FromArgb(30, 26, 22)
-$Line    = [Drawing.Color]::FromArgb(52, 45, 38)
+$RuleColor    = [Drawing.Color]::FromArgb(52, 45, 38)
 $Cream   = [Drawing.Color]::FromArgb(243, 235, 221)
 $Muted   = [Drawing.Color]::FromArgb(166, 156, 142)
 $Faint   = [Drawing.Color]::FromArgb(96, 88, 78)
 $Accent  = [Drawing.Color]::FromArgb(242, 153, 74)
 $Dusk    = [Drawing.Color]::FromArgb(232, 106, 140)
-$Warn    = [Drawing.Color]::FromArgb(240, 120, 90)
+$WarnColor    = [Drawing.Color]::FromArgb(240, 120, 90)
 $UiFont  = New-Object Drawing.Font('Segoe UI', 9.75)
 
 # The ASAP mark: a small sun (disc and eight rays) in the accent, and the name in cream.
@@ -1135,7 +1135,7 @@ if ($AsapIcon) { $f.Icon = $AsapIcon }
 # Dark title bar on Windows 10 20H1+ / 11 (attribute 20); ignored elsewhere.
 $f.Add_HandleCreated({ $one = 1; [void][asapLauncher.Ui]::DwmSetWindowAttribute($f.Handle, 20, [ref]$one, 4) })
 
-$side = New-Object Windows.Forms.Panel -Property @{ Location = '0,0'; Size = '200,640'; BackColor = $Side }
+$side = New-Object Windows.Forms.Panel -Property @{ Location = '0,0'; Size = '200,640'; BackColor = $SideColor }
 $side.Add_Paint({ param($o, $e) Draw-Logo $e.Graphics 14 16 0.85
     $e.Graphics.DrawString('AMD First · Made in Argentina', (New-Object Drawing.Font('Segoe UI', 7.5)), (New-Object Drawing.SolidBrush $Muted), 18, 66) })
 $f.Controls.Add($side)
@@ -1147,7 +1147,7 @@ function Select-Page($name) {
     foreach ($k in $pages.Keys) {
         $pages[$k].Visible = ($k -eq $name)
         $navs[$k].ForeColor = if ($k -eq $name) { $Accent } else { $Cream }
-        $navs[$k].BackColor = if ($k -eq $name) { $Card } else { $Side }
+        $navs[$k].BackColor = if ($k -eq $name) { $Card } else { $SideColor }
     }
     if ($name -eq 'Shaders') { $cacheNote.Text = Get-ShaderCacheText }
 }
@@ -1155,7 +1155,7 @@ function New-Page($name) {
     $p = New-Object Windows.Forms.Panel -Property @{ Location = '0,0'; Size = $content.Size; BackColor = $Bg; Visible = $false; AutoScroll = $true }
     $h = New-Object Windows.Forms.Label -Property @{ Text = $name; Font = New-Object Drawing.Font('Segoe UI Semibold', 15); ForeColor = $Cream; Location = '0,0'; AutoSize = $true }
     $p.Controls.Add($h); $content.Controls.Add($p); $pages[$name] = $p
-    $b = New-Object Windows.Forms.Button -Property @{ Text = "   $name"; TextAlign = 'MiddleLeft'; FlatStyle = 'Flat'; Size = '186,32'; Location = "7,$(92 + 35 * ($pages.Count - 1))"; BackColor = $Side; ForeColor = $Cream; Cursor = [Windows.Forms.Cursors]::Hand }
+    $b = New-Object Windows.Forms.Button -Property @{ Text = "   $name"; TextAlign = 'MiddleLeft'; FlatStyle = 'Flat'; Size = '186,32'; Location = "7,$(92 + 35 * ($pages.Count - 1))"; BackColor = $SideColor; ForeColor = $Cream; Cursor = [Windows.Forms.Cursors]::Hand }
     $b.FlatAppearance.BorderSize = 0; $b.FlatAppearance.MouseOverBackColor = $Card
     $b.Tag = $name; $b.Add_Click({ Select-Page $this.Tag }); $side.Controls.Add($b); $navs[$name] = $b
     $p
@@ -1227,9 +1227,9 @@ function New-Note($page, [ref]$y, $text, $height = 40, $color = $Muted) {
     $n = New-Object Windows.Forms.Label -Property @{ Text = $text; Location = "0,$($y.Value)"; Size = "740,$height"; ForeColor = $color }
     $page.Controls.Add($n); $y.Value += $height + 6; $n
 }
-function New-Button($page, $x, $y, $text, $action, $w = 220, $accent = $false) {
-    $b = New-Object Windows.Forms.Button -Property @{ Text = $text; Location = "$x,$y"; Size = "$w,32"; FlatStyle = 'Flat'; BackColor = $(if ($accent) { $Accent } else { $Card }); ForeColor = $(if ($accent) { $Bg } else { $Cream }); Cursor = [Windows.Forms.Cursors]::Hand }
-    $b.FlatAppearance.BorderColor = $(if ($accent) { $Accent } else { $Line }); $b.FlatAppearance.MouseOverBackColor = $(if ($accent) { $Dusk } else { $Line })
+function New-Button($page, $x, $y, $text, $action, $w = 220, $primary = $false) {
+    $b = New-Object Windows.Forms.Button -Property @{ Text = $text; Location = "$x,$y"; Size = "$w,32"; FlatStyle = 'Flat'; BackColor = $(if ($primary) { $Accent } else { $Card }); ForeColor = $(if ($primary) { $Bg } else { $Cream }); Cursor = [Windows.Forms.Cursors]::Hand }
+    $b.FlatAppearance.BorderColor = $(if ($primary) { $Accent } else { $RuleColor }); $b.FlatAppearance.MouseOverBackColor = $(if ($primary) { $Dusk } else { $RuleColor })
     $b.Add_Click($action); $page.Controls.Add($b); $b
 }
 
@@ -1237,9 +1237,9 @@ function New-Button($page, $x, $y, $text, $action, $w = 220, $accent = $false) {
 $pg = New-Page 'Jugar'; $y = 44
 $vramText = if ($hw.VramGB) { "$($hw.VramGB) GB" } else { 'VRAM ?' }
 New-Note $pg ([ref]$y) "$($hw.Gpu)  ·  $($hw.Gen)  ·  $vramText  ·  driver $($hw.Driver)`r`n$($hw.Cpu)  ·  $($hw.Threads) hilos  ·  $($hw.RamGB) GB RAM  ·  $($hw.Os)" 40 | Out-Null
-if ($hw.Warning) { New-Note $pg ([ref]$y) "Atención: $($hw.Warning)" 22 $Warn | Out-Null }
+if ($hw.Warning) { New-Note $pg ([ref]$y) "Atención: $($hw.Warning)" 22 $WarnColor | Out-Null }
 $problems = @(Get-FileProblems)
-if ($problems) { New-Note $pg ([ref]$y) ($problems -join "`r`n") (20 * $problems.Count) $Warn | Out-Null }
+if ($problems) { New-Note $pg ([ref]$y) ($problems -join "`r`n") (20 * $problems.Count) $WarnColor | Out-Null }
 $gl = New-Object Windows.Forms.Label -Property @{ Text = 'Carpeta del juego'; Location = "0,$($y + 4)"; Size = '230,24' }
 $gt = New-Object Windows.Forms.TextBox -Property @{ Text = $s.GameDir; Location = "240,$y"; Size = '330,26'; BackColor = $Card; ForeColor = $Cream; BorderStyle = 'FixedSingle' }
 $pg.Controls.AddRange(@($gl, $gt))
@@ -1278,7 +1278,7 @@ Add-Row $pg ([ref]$y) 'VSync' 'VSync' @('Off', 'On') | Out-Null
 Add-Row $pg ([ref]$y) 'Anti-Lag 2' 'AntiLag' @('Off', 'On') | Out-Null
 Add-Row $pg ([ref]$y) 'Performance mode (8 GB)' 'Performance' @('Off', 'On') | Out-Null
 Add-Row $pg ([ref]$y) 'Presupuesto indirecto' 'IndirectBudget' @('Auto', '27', '28', '29', '30') | Out-Null
-$fpsNote = New-Note $pg ([ref]$y) '' 40 $Warn
+$fpsNote = New-Note $pg ([ref]$y) '' 40 $WarnColor
 New-Note $pg ([ref]$y) "Frame Generation no reemplaza al rendimiento nativo: el overlay y el benchmark muestran los FPS renderizados y los generados por separado." 40 | Out-Null
 
 # --- FSR y Frame Gen ---
@@ -1432,7 +1432,7 @@ New-Note $pg ([ref]([int]($y + 158))) 'Los ajustes avanzados pisan a todos los d
 # --- Diagnóstico GPU ---
 $pg = New-Page 'Diagnóstico GPU'; $y = 44
 $DiagExe = Join-Path $Root 'asap-diag.exe'
-New-Note $pg ([ref]$y) ("Una sesión de diagnóstico corre la build instrumentada (asap-diag.exe) para encontrar la causa de un problema en tu PC: cuánto tarda la GPU en cada lista y en cada pipeline (separando el trabajo del juego del que agrega ASAP), datos de DRED si el driver se cae, capturas PNG de cuadros, el perfil de CPU y memoria y las draws descartadas por motivo. Es más lenta que la normal: los FPS de esta sesión no sirven como benchmark. Al cerrar el juego, generá el informe técnico." + $(if (-not (Test-Path -LiteralPath $DiagExe)) { "`r`nFalta asap-diag.exe en esta carpeta." } else { '' })) 74 $(if (Test-Path -LiteralPath $DiagExe) { $Muted } else { $Warn }) | Out-Null
+New-Note $pg ([ref]$y) ("Una sesión de diagnóstico corre la build instrumentada (asap-diag.exe) para encontrar la causa de un problema en tu PC: cuánto tarda la GPU en cada lista y en cada pipeline (separando el trabajo del juego del que agrega ASAP), datos de DRED si el driver se cae, capturas PNG de cuadros, el perfil de CPU y memoria y las draws descartadas por motivo. Es más lenta que la normal: los FPS de esta sesión no sirven como benchmark. Al cerrar el juego, generá el informe técnico." + $(if (-not (Test-Path -LiteralPath $DiagExe)) { "`r`nFalta asap-diag.exe en esta carpeta." } else { '' })) 74 $(if (Test-Path -LiteralPath $DiagExe) { $Muted } else { $WarnColor }) | Out-Null
 $diagChecks = [ordered]@{}
 $dx = 0; $dy = $y
 foreach ($o in @(@('timing', 'Tiempo de GPU por lista y pipeline', 'JAXE_GPU_TIMING=1; JAXE_D3D12_DRED=1'),
@@ -1604,11 +1604,11 @@ if ($UiTest) {
     $presetBox.SelectedItem = 'ASAP Custom'; Fill-Benchmarks; Show-Tier
     $f.Show(); $f.Refresh(); [Windows.Forms.Application]::DoEvents()
     "ok   main window shown ($($f.ClientSize.Width)x$($f.ClientSize.Height), $($boxes.Count) settings)"
-    $ld = Show-Loading $s $hw (Get-Tier $hw $s $true) -DryRun
-    $ld.Show(); $ld.Refresh(); [Windows.Forms.Application]::DoEvents(); $ld.Close()
+    $loadingForm = Show-Loading $s $hw (Get-Tier $hw $s $true) -DryRun
+    $loadingForm.Show(); $loadingForm.Refresh(); [Windows.Forms.Application]::DoEvents(); $loadingForm.Close()
     'ok   loading screen shown and painted'
-    $cd = Show-CrashDialog 1 $true -DryRun
-    $cd.Show(); $cd.Refresh(); [Windows.Forms.Application]::DoEvents(); $cd.Close()
+    $crashForm = Show-CrashDialog 1 $true -DryRun
+    $crashForm.Show(); $crashForm.Refresh(); [Windows.Forms.Application]::DoEvents(); $crashForm.Close()
     'ok   error dialog shown'
     $f.Close()
     'ui test passed'
