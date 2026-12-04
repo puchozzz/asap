@@ -1367,9 +1367,14 @@ fn video_memory_percent() -> u64 {
 /// the 90-94 % operating range.
 ///
 /// ASAP: `JAXE_TEXTURE_MAX=full` (`original`): the title's own sizes while the
-/// card has room (below 95 % of its budget), and the same 512 / 256 steps
-/// above it. The unset default kept every 2048 and 4096 texture at 1024 even
-/// on a 16 GB card with gigabytes free: less detail than the console shows.
+/// card has room, with caps that come in steps as the card fills, measured
+/// on DXGI's live local budget ([`full_level`]: a cap of 1024 from 90 %, 512
+/// from 94 %, 256 from 97 %, each lifted one step at a time only once use has
+/// fallen 6 points below where it came in). The unset default kept every 2048
+/// and 4096 texture at 1024 even on a 16 GB card with gigabytes free: less
+/// detail than the console shows. A texture keeps the size it was made with
+/// (no texture is made again when the level moves), so the level changes
+/// what streams in next, not what is on screen.
 #[cfg(windows)]
 fn over_cap(desc: &ResourceDesc) -> u32 {
     static SET: crate::live::Cached = crate::live::Cached::new();
@@ -1399,16 +1404,40 @@ fn parse_texture_max(v: &str) -> Option<u64> {
 /// [`parse_texture_max`]'s value for `full`.
 const TEXTURE_FULL: u64 = u64::MAX - 1;
 
+/// The caps of `full`'s levels: none, then 1024, 512 and 256 px.
+const FULL_CAPS: [Option<u64>; 4] = [None, Some(1024), Some(512), Some(256)];
+
+/// `full`'s level after `was`, at `percent` of the VRAM budget in use. Up at
+/// once to the level the use calls for (90 / 94 / 97 %); down one level at a
+/// time, only 6 points below where that level begins (84 / 88 / 91 %), so a
+/// card that hovers at a threshold does not switch with every texture.
+fn full_level(was: u8, percent: u64) -> u8 {
+    const UP: [u64; 3] = [90, 94, 97];
+    const HYSTERESIS: u64 = 6;
+    let called = UP.iter().filter(|&&at| percent >= at).count() as u8;
+    if called >= was {
+        return called;
+    }
+    // was >= 1 here: leave it only below its own threshold less the margin.
+    if percent + HYSTERESIS < UP[usize::from(was) - 1] { was - 1 } else { was }
+}
+
 /// The largest side a texture keeps, or `None` for no cap, from the setting
 /// and the share of the VRAM budget in use (asked only when it matters).
 fn texture_cap(set: Option<u64>, percent: impl FnOnce() -> u64) -> Option<u64> {
     match set {
         Some(0) => None,
-        Some(TEXTURE_FULL) => match percent() {
-            0..95 => None,
-            95..98 => Some(512),
-            _ => Some(256),
-        },
+        Some(TEXTURE_FULL) => {
+            use std::sync::atomic::{AtomicU8, Ordering};
+            static LEVEL: AtomicU8 = AtomicU8::new(0);
+            let was = LEVEL.load(Ordering::Relaxed);
+            let level = full_level(was, percent());
+            if level != was {
+                LEVEL.store(level, Ordering::Relaxed);
+                tracing::info!(level, cap = ?FULL_CAPS[usize::from(level)], "texture size cap (JAXE_TEXTURE_MAX=full) follows the VRAM budget");
+            }
+            FULL_CAPS[usize::from(level)]
+        }
         Some(max) => Some(max),
         None => Some(match percent() {
             0..95 => 1024,
@@ -4379,13 +4408,38 @@ mod tests {
         assert_eq!(full, Some(TEXTURE_FULL));
         assert_eq!(parse_texture_max(" Original "), Some(TEXTURE_FULL));
         assert_eq!(texture_cap(full, || 50), None);
-        assert_eq!(texture_cap(full, || 94), None);
-        assert_eq!(texture_cap(full, || 95), Some(512));
-        assert_eq!(texture_cap(full, || 98), Some(256));
         // A number is a fixed cap; 0 none at all, whatever the VRAM.
         assert_eq!(texture_cap(parse_texture_max("2048"), || 99), Some(2048));
         assert_eq!(texture_cap(parse_texture_max("0"), || 99), None);
         assert_eq!(parse_texture_max("big"), None);
+    }
+
+    #[test]
+    fn full_level_has_hysteresis() {
+        // Room: no cap; up at once to what the use calls for.
+        assert_eq!(full_level(0, 50), 0);
+        assert_eq!(full_level(0, 89), 0);
+        assert_eq!(full_level(0, 90), 1);
+        assert_eq!(full_level(0, 95), 2);
+        assert_eq!(full_level(0, 99), 3);
+        // Hovering just under a threshold keeps the level...
+        assert_eq!(full_level(1, 89), 1);
+        assert_eq!(full_level(1, 85), 1);
+        // ...until use is 6 points below it, then one step at a time.
+        assert_eq!(full_level(1, 83), 0);
+        assert_eq!(full_level(3, 92), 3);
+        assert_eq!(full_level(3, 90), 2);
+        assert_eq!(full_level(2, 90), 2);
+        assert_eq!(full_level(2, 87), 1);
+        assert_eq!(full_level(3, 10), 2, "one step at a time");
+        // A walk: rising then falling through the thresholds.
+        let mut level = 0;
+        let mut seen = Vec::new();
+        for pct in [80, 91, 92, 89, 91, 95, 93, 89, 87, 85, 83, 80] {
+            level = full_level(level, pct);
+            seen.push(level);
+        }
+        assert_eq!(seen, [0, 1, 1, 1, 1, 2, 2, 2, 1, 1, 0, 0]);
     }
     use crate::object::slot;
 
